@@ -720,13 +720,14 @@ final class Store: ObservableObject {
                 for name in names where name.hasPrefix("local_") && name.hasSuffix(".json") {
                     if let data = fm.contents(atPath: "\(orgDir)/\(name)"),
                        let file = try? JSONDecoder().decode(SessionFile.self, from: data),
-                       file.isArchived != true {
+                       file.isArchived != true, projectLabel(file) != nil {
                         files.append(file)
                     }
                 }
             }
         }
-        // Haiku reads only the sessions the window shows.
+        // Haiku reads only the sessions the window shows: the same cutoff as
+        // `arrange`, from the same sessions.
         let since = freshSince(opened: files.compactMap { $0.lastFocusedAt.map { Date(timeIntervalSince1970: $0 / 1000) } },
                                now: Date())
         return files.compactMap { load($0, since: since) }
