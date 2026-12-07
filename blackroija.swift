@@ -1221,6 +1221,8 @@ struct Row: View {
     var problems: [String: String] = [:]
     // Why it is stuck, shown in its own line.
     var stuck: String? = nil
+    // How many runs of the same task this row stands for (`mergeRepeats`).
+    var repeats = 1
 
     // Clicking the row opens the session; clicking the PR number opens the
     // PR on GitHub (a button inside the row takes the click first).
@@ -1268,6 +1270,7 @@ struct Row: View {
     private var detail: String {
         var parts: [String] = []
         parts.append(session.activity == .working ? "working" : "idle \(age(session.lastActivity, now: now))")
+        if repeats > 1 { parts.append("×\(repeats)") }
         return parts.joined(separator: " · ")
     }
 }
@@ -1305,6 +1308,26 @@ func byApp(_ list: [Session]) -> [(app: String, sessions: [Session])] {
         let sessions = list.filter { $0.project == app }
         return sessions.isEmpty ? nil : (app, sessions)
     }
+}
+
+/// One section's rows: sessions with the same title, like a check scheduled
+/// to run every day, share one row showing the newest run and how many
+/// there are. A session with a PR keeps its own row, and so does a run that
+/// waits on your answer. Keeps the list's order.
+func mergeRepeats(_ list: [Session]) -> [(session: Session, count: Int)] {
+    var rows: [(session: Session, count: Int)] = []
+    var rowOf: [String: Int] = [:]
+    for s in list {
+        guard s.prs.isEmpty else { rows.append((s, 1)); continue }
+        let key = "\(s.project)\n\(s.title)\n\(s.blockedOnYou)"
+        if let i = rowOf[key] {
+            rows[i].count += 1
+        } else {
+            rowOf[key] = rows.count
+            rows.append((s, 1))
+        }
+    }
+    return rows
 }
 
 /// Open-PR problems by "owner/name#number", e.g. "failing", "conflicts".
@@ -1624,14 +1647,15 @@ struct ContentView: View {
     private func section(_ name: String, _ list: [Session], now: Date, dimmed: Bool = false, urgent: Bool = false,
                          problems: [String: String] = [:]) -> some View {
         if !list.isEmpty {
-            Text("\(name) (\(list.count))").font(.system(size: 12, weight: .bold))
+            let groups = byApp(list).map { (app: $0.app, rows: mergeRepeats($0.sessions)) }
+            Text("\(name) (\(groups.map(\.rows.count).reduce(0, +)))").font(.system(size: 12, weight: .bold))
                 .foregroundStyle(urgent ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
                 .padding(.top, sectionGap)
-            ForEach(byApp(list), id: \.app) { group in
+            ForEach(groups, id: \.app) { group in
                 Text(group.app).font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
                     .padding(.leading, 4).padding(.top, 2)
-                ForEach(group.sessions) {
-                    Row(session: $0, now: now, dimmed: dimmed, problems: problems)
+                ForEach(group.rows, id: \.session.id) { row in
+                    Row(session: row.session, now: now, dimmed: dimmed, problems: problems, repeats: row.count)
                 }
                     .padding(.leading, 12)
             }

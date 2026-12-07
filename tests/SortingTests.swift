@@ -435,7 +435,32 @@ enum SortingTests {
                 print("FAIL  \(f.name): \(got ? "shown" : "hidden"), should be \(f.shown ? "shown" : "hidden")")
             }
         }
-        let total = cases.count + rows.count + fresh.count
+        // Runs of the same scheduled task share one row.
+        func run(_ id: String, _ title: String, prs: [SessionPR] = [], blocked: Bool = false) -> Session {
+            Session(id: id, title: title, project: "app", activity: .idle, lastActivity: now, prs: prs,
+                    grade: .none, question: blocked ? "Pick one" : nil, appStatus: .finished)
+        }
+        let merges: [(name: String, list: [Session], expected: [String])] = [
+            ("Runs with the same title share one row, the newest, with their count",
+             [run("a1", "Daily check"), run("b1", "Other task"), run("a2", "Daily check"), run("a3", "Daily check")],
+             ["a1×3", "b1×1"]),
+            ("A run with a PR keeps its own row",
+             [run("a1", "Daily check"), run("a2", "Daily check", prs: [SessionPR(number: 301, repo: repo, state: "OPEN")])],
+             ["a1×1", "a2×1"]),
+            ("A run that waits on your answer keeps its own row",
+             [run("a1", "Daily check"), run("a2", "Daily check", blocked: true), run("a3", "Daily check")],
+             ["a1×2", "a2×1"]),
+        ]
+        for m in merges {
+            let got = mergeRepeats(m.list).map { "\($0.session.id)×\($0.count)" }
+            if got == m.expected {
+                print("ok    \(m.name)")
+            } else {
+                failed += 1
+                print("FAIL  \(m.name): rows \(got), should be \(m.expected)")
+            }
+        }
+        let total = cases.count + rows.count + fresh.count + merges.count
         print("\(total - failed) of \(total) passed")
         try? FileManager.default.removeItem(atPath: scratch)
         exit(failed == 0 ? 0 : 1)
