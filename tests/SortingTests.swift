@@ -81,12 +81,16 @@ final class FakeLog {
     }
 
     /// A command started in the background, writing to its output file.
-    func startCommand(_ task: String, outputMinutesOld: Double = 0) {
+    /// `heldOpen`: its shell still has the output file open, as a command
+    /// that prints nothing until it ends does.
+    func startCommand(_ task: String, outputMinutesOld: Double = 0, heldOpen: Bool = false) {
         toolCall()
         let file = "\(scratch)/\(id)-\(task).output"
         touch(file, minutesOld: outputMinutesOld)
+        if heldOpen, let handle = FileHandle(forWritingAtPath: file) { FakeLog.openFiles.append(handle) }
         toolResult("Command running in background. Output is being written to: \(file)", ["backgroundTaskId": task])
     }
+    nonisolated(unsafe) static var openFiles: [FileHandle] = []
 
     /// A helper agent started in the background, writing to its own log.
     func startAgent(_ agent: String, logMinutesOld: Double = 0) {
@@ -310,6 +314,22 @@ let cases: [Case] = [
              l.reply("The dev server is up. Open the page and tell me if the button shows.")
          },
          effort: .handsOn,
+         expected: "Needs you"),
+    Case(name: "Log: background command silent for 20 minutes but still running keeps a waiting session under Waiting",
+         log: { l in
+             l.you("Find which folders hold the damaged files"); l.startCommand("b1", outputMinutesOld: 20, heldOpen: true)
+             l.reply("The corrected lookup is running (about 40 minutes). I'll report by folder when it ends.")
+         },
+         appStatus: .reviewReady("corrected lookup running"),
+         effort: .waiting,
+         expected: "Waiting"),
+    Case(name: "Log: background command silent for 20 minutes and closed doesn't count",
+         log: { l in
+             l.you("Find which folders hold the damaged files"); l.startCommand("b1", outputMinutesOld: 20)
+             l.reply("The corrected lookup is running (about 40 minutes). I'll report by folder when it ends.")
+         },
+         appStatus: .reviewReady("corrected lookup running"),
+         effort: .waiting,
          expected: "Needs you"),
     Case(name: "Log: background command that sent its finished notice doesn't count",
          log: { l in

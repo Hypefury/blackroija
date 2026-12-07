@@ -919,6 +919,43 @@ final class Store: ObservableObject {
 
 // MARK: - Reading a session's log
 
+/// Whether one of your own processes has a file open, asked of macOS
+/// directly (no command is run). Files are matched by device and inode, so
+/// /tmp and /private/tmp spellings agree.
+enum OpenFiles {
+    static func anyHeldOpen(_ paths: [String]) -> Bool {
+        var wanted = Set<[UInt64]>()
+        for path in paths {
+            var st = stat()
+            if stat(path, &st) == 0 { wanted.insert([UInt64(UInt32(bitPattern: st.st_dev)), st.st_ino]) }
+        }
+        if wanted.isEmpty { return false }
+        let uid = getuid()
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return false }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let found = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        for pid in pids.prefix(Int(max(0, found))) where pid > 0 {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == uid else { continue }
+            let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+            guard bytes > 0 else { continue }
+            var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bytes) / MemoryLayout<proc_fdinfo>.size)
+            let got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, bytes)
+            for fd in fds.prefix(Int(max(0, got)) / MemoryLayout<proc_fdinfo>.size)
+            where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+                var vnode = vnode_fdinfowithpath()
+                let vsize = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+                guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &vnode, vsize) == vsize else { continue }
+                let stat = vnode.pvip.vip_vi.vi_stat
+                if wanted.contains([UInt64(stat.vst_dev), stat.vst_ino]) { return true }
+            }
+        }
+        return false
+    }
+}
+
 enum TranscriptReader {
     // A background job (a command or a helper agent) that started and hasn't
     // sent its "finished" notice yet, and that wrote output within the last
@@ -974,13 +1011,21 @@ enum TranscriptReader {
         }
         let now = Date()
         var work = BackgroundWork()
+        var quietCommands: [String] = []
         for (id, job) in started where !finished.contains(id) {
             work.tracked = true
-            guard let written = (try? FileManager.default.attributesOfItem(atPath: job.file))?[.modificationDate] as? Date,
-                  now.timeIntervalSince(written) < stalledAfter
+            guard let written = (try? FileManager.default.attributesOfItem(atPath: job.file))?[.modificationDate] as? Date
             else { continue }
-            if job.isAgent { work.agents = true } else { work.commands = true }
+            if now.timeIntervalSince(written) < stalledAfter {
+                if job.isAgent { work.agents = true } else { work.commands = true }
+            } else if !job.isAgent {
+                quietCommands.append(job.file)
+            }
         }
+        // A command that prints nothing until it ends (a loop waiting on a
+        // remote job) still runs while its shell holds the output file open;
+        // a dead or forgotten one has closed it.
+        if !work.commands, OpenFiles.anyHeldOpen(quietCommands) { work.commands = true }
         return work
     }
 
