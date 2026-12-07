@@ -1323,10 +1323,12 @@ func byApp(_ list: [Session]) -> [(app: String, sessions: [Session])] {
 }
 
 /// One section's rows: sessions with the same title, like a check scheduled
-/// to run every day, share one row showing the newest run, with the older
-/// runs folded under it. A session with a PR keeps its own row, and so does
-/// a run that waits on your answer. Keeps the list's order. `key` stays the
-/// same when a new run arrives, so an unfolded row stays unfolded.
+/// to run every day, share one row with the other runs folded under it. The
+/// row shows the newest run that waits on your answer, else the newest run,
+/// so a run blocked on you is never hidden behind a newer one. A session
+/// with a PR keeps its own row. Rows keep the list's order, by their newest
+/// run. `key` stays the same when a new run arrives, so an unfolded row
+/// stays unfolded.
 struct MergedRow {
     let key: String
     let session: Session
@@ -1335,19 +1337,21 @@ struct MergedRow {
 }
 
 func mergeRepeats(_ list: [Session]) -> [MergedRow] {
-    var rows: [MergedRow] = []
-    var rowOf: [String: Int] = [:]
+    var runs: [(key: String, sessions: [Session])] = []
+    var runOf: [String: Int] = [:]
     for s in list {
-        guard s.prs.isEmpty else { rows.append(MergedRow(key: s.id, session: s)); continue }
-        let key = "\(s.project)\n\(s.title)\n\(s.blockedOnYou)"
-        if let i = rowOf[key] {
-            rows[i].older.append(s)
+        let key = s.prs.isEmpty ? "\(s.project)\n\(s.title)" : s.id
+        if let i = runOf[key] {
+            runs[i].sessions.append(s)
         } else {
-            rowOf[key] = rows.count
-            rows.append(MergedRow(key: key, session: s))
+            runOf[key] = runs.count
+            runs.append((key, [s]))
         }
     }
-    return rows
+    return runs.map { run in
+        let shown = run.sessions.first(where: \.blockedOnYou) ?? run.sessions[0]
+        return MergedRow(key: run.key, session: shown, older: run.sessions.filter { $0.id != shown.id })
+    }
 }
 
 /// Open-PR problems by "owner/name#number", e.g. "failing", "conflicts".

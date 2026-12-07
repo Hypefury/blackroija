@@ -447,9 +447,9 @@ enum SortingTests {
             ("A run with a PR keeps its own row",
              [run("a1", "Daily check"), run("a2", "Daily check", prs: [SessionPR(number: 301, repo: repo, state: "OPEN")])],
              ["a1×1", "a2×1"]),
-            ("A run that waits on your answer keeps its own row",
+            ("A run that waits on your answer shows on the row, ahead of newer runs",
              [run("a1", "Daily check"), run("a2", "Daily check", blocked: true), run("a3", "Daily check")],
-             ["a1×2,a3", "a2×1"]),
+             ["a2×3,a1,a3"]),
         ]
         for m in merges {
             let got = mergeRepeats(m.list).map { "\($0.session.id)×\($0.count)" + $0.older.map { ",\($0.id)" }.joined() }
