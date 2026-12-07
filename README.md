@@ -29,7 +29,7 @@ Sessions are sorted into sections. Inside each section they're grouped by repo (
 - **Working** (green dot): Claude is mid-turn, or a helper agent or background job it started is still running.
 - **Waiting** (dimmed): idle, but only waiting on CI or another PR.
 - Sessions idle since before your last 7 working days are only counted, at the bottom. A working day is a day you opened a session; scheduled runs nobody opened don't count. Days you were away don't count either.
-- Sessions with the same title in a section, like a check scheduled to run every day, share one row: the newest run, with "×6" for how many there are. A session with a PR, or one blocked on your answer, keeps its own row.
+- Sessions with the same title in a section, like a check scheduled to run every day, share one row: the newest run, with "×6" for how many there are. Click "×6" to list the older runs under it. A session with a PR, or one blocked on your answer, keeps its own row.
 
 <p>
   <img src="docs/stuck.png" alt="Three stuck sessions on top, each with a line saying why" width="400" align="top">

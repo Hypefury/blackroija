@@ -1222,8 +1222,10 @@ struct Row: View {
     var problems: [String: String] = [:]
     // Why it is stuck, shown in its own line.
     var stuck: String? = nil
-    // How many runs of the same task this row stands for (`mergeRepeats`).
+    // How many runs of the same task this row stands for (`mergeRepeats`),
+    // and what clicking that count does: fold or unfold the older runs.
     var repeats = 1
+    var toggleRepeats: (() -> Void)? = nil
 
     // Clicking the row opens the session; clicking the PR number opens the
     // PR on GitHub (a button inside the row takes the click first).
@@ -1238,6 +1240,16 @@ struct Row: View {
                 // Every open PR, wrapping onto more lines when needed.
                 FlowLayout {
                     Text(detail).foregroundStyle(.secondary)
+                    if repeats > 1 {
+                        Text(" · ").foregroundStyle(.secondary)
+                        Button { toggleRepeats?() } label: { Text("×\(repeats)").underline() }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .onHover { inside in
+                                if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                            }
+                            .help("Show all \(repeats) runs")
+                    }
                     if !shownPRs.isEmpty {
                         Text(shownPRs.count > 1 ? " · PRs " : " · PR ").foregroundStyle(.secondary)
                     }
@@ -1271,7 +1283,6 @@ struct Row: View {
     private var detail: String {
         var parts: [String] = []
         parts.append(session.activity == .working ? "working" : "idle \(age(session.lastActivity, now: now))")
-        if repeats > 1 { parts.append("×\(repeats)") }
         return parts.joined(separator: " · ")
     }
 }
@@ -1312,20 +1323,28 @@ func byApp(_ list: [Session]) -> [(app: String, sessions: [Session])] {
 }
 
 /// One section's rows: sessions with the same title, like a check scheduled
-/// to run every day, share one row showing the newest run and how many
-/// there are. A session with a PR keeps its own row, and so does a run that
-/// waits on your answer. Keeps the list's order.
-func mergeRepeats(_ list: [Session]) -> [(session: Session, count: Int)] {
-    var rows: [(session: Session, count: Int)] = []
+/// to run every day, share one row showing the newest run, with the older
+/// runs folded under it. A session with a PR keeps its own row, and so does
+/// a run that waits on your answer. Keeps the list's order. `key` stays the
+/// same when a new run arrives, so an unfolded row stays unfolded.
+struct MergedRow {
+    let key: String
+    let session: Session
+    var older: [Session] = []
+    var count: Int { older.count + 1 }
+}
+
+func mergeRepeats(_ list: [Session]) -> [MergedRow] {
+    var rows: [MergedRow] = []
     var rowOf: [String: Int] = [:]
     for s in list {
-        guard s.prs.isEmpty else { rows.append((s, 1)); continue }
+        guard s.prs.isEmpty else { rows.append(MergedRow(key: s.id, session: s)); continue }
         let key = "\(s.project)\n\(s.title)\n\(s.blockedOnYou)"
         if let i = rowOf[key] {
-            rows[i].count += 1
+            rows[i].older.append(s)
         } else {
             rowOf[key] = rows.count
-            rows.append((s, 1))
+            rows.append(MergedRow(key: key, session: s))
         }
     }
     return rows
@@ -1501,6 +1520,8 @@ func arrange(_ sessions: [Session], now: Date, problems: [String: String] = [:])
 struct ContentView: View {
     @ObservedObject var store: Store
     @State private var showPRs = true
+    // Merged rows whose older runs are unfolded, by `MergedRow.key`.
+    @State private var unfolded: Set<String> = []
     // Space above each section heading. The list has no top padding, so the
     // first heading still sits 22 from the top.
     private let sectionGap: CGFloat = 22
@@ -1655,8 +1676,17 @@ struct ContentView: View {
             ForEach(groups, id: \.app) { group in
                 Text(group.app).font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
                     .padding(.leading, 4).padding(.top, 2)
-                ForEach(group.rows, id: \.session.id) { row in
-                    Row(session: row.session, now: now, dimmed: dimmed, problems: problems, repeats: row.count)
+                ForEach(group.rows, id: \.key) { row in
+                    Row(session: row.session, now: now, dimmed: dimmed, problems: problems, repeats: row.count,
+                        toggleRepeats: {
+                            if unfolded.contains(row.key) { unfolded.remove(row.key) } else { unfolded.insert(row.key) }
+                        })
+                    if unfolded.contains(row.key) {
+                        ForEach(row.older) {
+                            Row(session: $0, now: now, dimmed: dimmed, problems: problems)
+                        }
+                        .padding(.leading, 16)
+                    }
                 }
                     .padding(.leading, 12)
             }

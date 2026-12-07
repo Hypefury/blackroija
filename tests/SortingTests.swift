@@ -441,18 +441,18 @@ enum SortingTests {
                     grade: .none, question: blocked ? "Pick one" : nil, appStatus: .finished)
         }
         let merges: [(name: String, list: [Session], expected: [String])] = [
-            ("Runs with the same title share one row, the newest, with their count",
+            ("Runs with the same title share one row, the newest, with the older runs folded under it",
              [run("a1", "Daily check"), run("b1", "Other task"), run("a2", "Daily check"), run("a3", "Daily check")],
-             ["a1×3", "b1×1"]),
+             ["a1×3,a2,a3", "b1×1"]),
             ("A run with a PR keeps its own row",
              [run("a1", "Daily check"), run("a2", "Daily check", prs: [SessionPR(number: 301, repo: repo, state: "OPEN")])],
              ["a1×1", "a2×1"]),
             ("A run that waits on your answer keeps its own row",
              [run("a1", "Daily check"), run("a2", "Daily check", blocked: true), run("a3", "Daily check")],
-             ["a1×2", "a2×1"]),
+             ["a1×2,a3", "a2×1"]),
         ]
         for m in merges {
-            let got = mergeRepeats(m.list).map { "\($0.session.id)×\($0.count)" }
+            let got = mergeRepeats(m.list).map { "\($0.session.id)×\($0.count)" + $0.older.map { ",\($0.id)" }.joined() }
             if got == m.expected {
                 print("ok    \(m.name)")
             } else {
