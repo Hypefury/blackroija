@@ -42,7 +42,9 @@ let refreshSeconds: TimeInterval = 5
 // How often open PRs are fetched from GitHub (read-only, through `gh`).
 let prRefreshSeconds: TimeInterval = 60
 let ghCandidates = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
-let staleAfter: TimeInterval = 7 * 24 * 3600
+// An idle session is hidden once you've worked this many days since it went
+// quiet. Days you were away don't count, so a break hides nothing.
+let staleAfterWorkedDays = 7
 // A turn whose log hasn't moved for this long, without a finished reply,
 // was stopped or crashed rather than still working.
 let stalledAfter: TimeInterval = 15 * 60
@@ -117,6 +119,9 @@ struct Session: Identifiable {
     let project: String
     let activity: Activity
     let lastActivity: Date
+    // When you last opened it in the app; nil for a session nobody opened,
+    // like a scheduled run.
+    var lastOpened: Date? = nil
     // All its PRs, in the order the app lists them.
     let prs: [SessionPR]
     let grade: GradeState
@@ -201,6 +206,7 @@ private struct SessionFile: Decodable {
     let title: String?
     let isArchived: Bool?
     let lastActivityAt: Double?
+    let lastFocusedAt: Double?
     let gitAnchors: [Anchor]?
     let originCwd: String?
     let prs: [PR]?
@@ -703,32 +709,35 @@ final class Store: ObservableObject {
     /// Call on `work`, or from a single thread before `start()`.
     func scan() throws -> [Session] {
         let fm = FileManager.default
-        var found: [Session] = []
+        var files: [SessionFile] = []
         readAppLog()
         for account in try fm.contentsOfDirectory(atPath: sessionsRoot) {
             let accountDir = "\(sessionsRoot)/\(account)"
             guard let orgs = try? fm.contentsOfDirectory(atPath: accountDir) else { continue }
             for org in orgs {
                 let orgDir = "\(accountDir)/\(org)"
-                guard let files = try? fm.contentsOfDirectory(atPath: orgDir) else { continue }
-                for name in files where name.hasPrefix("local_") && name.hasSuffix(".json") {
-                    if let session = load("\(orgDir)/\(name)") { found.append(session) }
+                guard let names = try? fm.contentsOfDirectory(atPath: orgDir) else { continue }
+                for name in names where name.hasPrefix("local_") && name.hasSuffix(".json") {
+                    if let data = fm.contents(atPath: "\(orgDir)/\(name)"),
+                       let file = try? JSONDecoder().decode(SessionFile.self, from: data),
+                       file.isArchived != true {
+                        files.append(file)
+                    }
                 }
             }
         }
-        return found
+        // Haiku reads only the sessions the window shows.
+        let since = freshSince(opened: files.compactMap { $0.lastFocusedAt.map { Date(timeIntervalSince1970: $0 / 1000) } },
+                               now: Date())
+        return files.compactMap { load($0, since: since) }
     }
 
-    private func load(_ path: String) -> Session? {
-        guard let data = FileManager.default.contents(atPath: path),
-              let file = try? JSONDecoder().decode(SessionFile.self, from: data),
-              file.isArchived != true,
-              let project = projectLabel(file)
-        else { return nil }
+    private func load(_ file: SessionFile, since: Date) -> Session? {
+        guard let project = projectLabel(file) else { return nil }
 
         let last = Date(timeIntervalSince1970: (file.lastActivityAt ?? 0) / 1000)
         let transcript = readTranscript(cliSessionId: file.cliSessionId)
-        let isRecent = Date().timeIntervalSince(last) < staleAfter
+        let isRecent = last >= since
         let state = classify(
             transcript,
             askAppStatus: { currentAppStatus(file, replyId: transcript.reply?.id) },
@@ -746,6 +755,7 @@ final class Store: ObservableObject {
             project: project,
             activity: activity,
             lastActivity: last,
+            lastOpened: file.lastFocusedAt.map { Date(timeIntervalSince1970: $0 / 1000) },
             prs: prs,
             grade: grade,
             question: question,
@@ -1275,7 +1285,8 @@ func prsToShow(_ prs: [SessionPR]) -> [SessionPR] {
 /// Each repo once, whatever its capitalization.
 func prRepoList(_ sessions: [Session], now: Date = Date()) -> Set<String> {
     var byKey: [String: String] = [:]
-    for repo in sessions.filter({ isFresh($0, now: now) }).flatMap({ $0.prs.filter(\.isOpen).map(\.repo) }) {
+    let since = freshSince(sessions, now: now)
+    for repo in sessions.filter({ isFresh($0, since: since) }).flatMap({ $0.prs.filter(\.isOpen).map(\.repo) }) {
         if byKey[repo.lowercased()] == nil { byKey[repo.lowercased()] = repo }
     }
     return Set(byKey.values)
@@ -1403,11 +1414,12 @@ struct MergeQueue {
     var ready: [OpenPR] = []
     var failing: [OpenPR] = []
     var conflicts: [OpenPR] = []
-    // The PRs shown: the open ones that a session from the last week works on.
+    // The PRs shown: the open ones that a recent session works on.
     var shown: [OpenPR] = []
 
     init(_ open: [OpenPR], sessions: [Session], now: Date = Date()) {
-        let tracked = Set(sessions.filter { isFresh($0, now: now) }
+        let since = freshSince(sessions, now: now)
+        let tracked = Set(sessions.filter { isFresh($0, since: since) }
             .flatMap { $0.prs.map { "\($0.repo.lowercased())#\($0.number)" } })
         shown = open.filter { !$0.keys.isDisjoint(with: tracked) }.sorted { $0.number > $1.number }
         ready = shown.filter(\.isReady)
@@ -1418,15 +1430,35 @@ struct MergeQueue {
     var isEmpty: Bool { shown.isEmpty }
 }
 
-/// A session still worth showing: working, or active within the last week.
-/// The session list and the PR list both follow this rule.
-func isFresh(_ session: Session, now: Date) -> Bool {
-    session.activity == .working || now.timeIntervalSince(session.lastActivity) < staleAfter
+/// The start of the oldest of the last `staleAfterWorkedDays` days you
+/// worked: days on which you opened a session. Scheduled runs nobody opened
+/// don't count. Never later than a calendar week ago, so working every day
+/// hides nothing sooner than before.
+/// Each session keeps only the last time you opened it, so some worked days
+/// go uncounted; that only keeps sessions longer.
+func freshSince(opened: [Date], now: Date) -> Date {
+    let calendar = Calendar.current
+    let weekAgo = now.addingTimeInterval(-Double(staleAfterWorkedDays) * 24 * 3600)
+    let days = Set(opened.filter { $0 <= now }.map { calendar.startOfDay(for: $0) }).sorted(by: >)
+    guard days.count >= staleAfterWorkedDays else { return min(weekAgo, days.last ?? weekAgo) }
+    return min(weekAgo, days[staleAfterWorkedDays - 1])
+}
+
+func freshSince(_ sessions: [Session], now: Date) -> Date {
+    freshSince(opened: sessions.compactMap(\.lastOpened), now: now)
+}
+
+/// A session still worth showing: working, or active within your last
+/// `staleAfterWorkedDays` worked days (`freshSince`). The session list and
+/// the PR list both follow this rule.
+func isFresh(_ session: Session, since: Date) -> Bool {
+    session.activity == .working || session.lastActivity >= since
 }
 
 /// Splits sessions the way the window shows them.
 func arrange(_ sessions: [Session], now: Date, problems: [String: String] = [:]) -> (stuck: [(session: Session, reason: String)], answer: [Session], needsYou: [Session], working: [Session], quiet: [Session], stale: Int) {
-    let all = sessions.filter { isFresh($0, now: now) }
+    let since = freshSince(sessions, now: now)
+    let all = sessions.filter { isFresh($0, since: since) }
     // Stuck sessions get their own section on top; the rest split as before.
     // Every list is newest first: the session that replied most recently
     // comes first.
@@ -1483,7 +1515,7 @@ struct ContentView: View {
                     Text("No recent sessions.").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 if groups.stale > 0 {
-                    Text("\(groups.stale) more idle for over a week")
+                    Text("\(groups.stale) older")
                         .font(.system(size: 12)).foregroundStyle(.tertiary)
                 }
                 if let open = store.openPRs {

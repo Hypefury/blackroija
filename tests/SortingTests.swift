@@ -399,7 +399,44 @@ enum SortingTests {
                 print("FAIL  \(row.name): names \(got), should be \(row.expected)")
             }
         }
-        print("\(cases.count + rows.count - failed) of \(cases.count + rows.count) passed")
+        // Hiding old sessions counts days you worked, not calendar days.
+        let now = Date()
+        let day: TimeInterval = 24 * 3600
+        func idle(_ id: String, daysAgo: Double, opened: Double? = nil) -> Session {
+            Session(id: id, title: "Made-up \(id)", project: "app", activity: .idle,
+                    lastActivity: now.addingTimeInterval(-daysAgo * day),
+                    lastOpened: opened.map { now.addingTimeInterval(-$0 * day) },
+                    prs: [], grade: .none, appStatus: .finished)
+        }
+        // A session you opened on each of the given days ago.
+        func worked(_ days: [Double]) -> [Session] {
+            days.enumerated().map { idle("opened\($0.offset)", daysAgo: $0.element, opened: $0.element) }
+        }
+        let scheduled = (0..<20).map { idle("run\($0)", daysAgo: Double($0)) }
+        let fresh: [(name: String, sessions: [Session], target: Session, shown: Bool)] = [
+            ("After two weeks away, a session from before the break still shows",
+             worked([0, 15, 16, 17, 18, 19, 20]), idle("target", daysAgo: 16), true),
+            ("A session idle since before your last 7 worked days is hidden",
+             worked([0, 15, 16, 17, 18, 19, 20]), idle("target", daysAgo: 21), false),
+            ("Scheduled runs nobody opened don't count as days you worked",
+             worked([0, 15, 16, 17, 18, 19, 20]) + scheduled, idle("target", daysAgo: 16), true),
+            ("Working every day still keeps a full calendar week",
+             worked([0, 1, 2, 3, 4, 5, 6, 7, 8]), idle("target", daysAgo: 6.5), true),
+            ("Working every day hides a session idle for over a week",
+             worked([0, 1, 2, 3, 4, 5, 6, 7, 8]), idle("target", daysAgo: 8), false),
+        ]
+        for f in fresh {
+            let g = arrange(f.sessions + [f.target], now: now)
+            let got = (g.needsYou + g.answer + g.quiet + g.working).contains { $0.id == "target" }
+            if got == f.shown {
+                print("ok    \(f.name)")
+            } else {
+                failed += 1
+                print("FAIL  \(f.name): \(got ? "shown" : "hidden"), should be \(f.shown ? "shown" : "hidden")")
+            }
+        }
+        let total = cases.count + rows.count + fresh.count
+        print("\(total - failed) of \(total) passed")
         try? FileManager.default.removeItem(atPath: scratch)
         exit(failed == 0 ? 0 : 1)
     }

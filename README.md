@@ -11,7 +11,7 @@ The Claude desktop app's sidebar groups your sessions by project, so checking on
 - **One list, sorted by what needs you.** Stuck sessions come first, then the ones waiting on you, then the ones still working. Inside each section they're grouped by repo, newest reply first. You see in one glance where to go next.
 - **Everything you need on the row.** The title, how long it's been idle and its open PRs.
 - **Always in sight.** It floats above your other windows, so you never switch to the Claude app just to check.
-- **Only what's recent.** Sessions idle for over a week are hidden and counted at the bottom, so the list stays short.
+- **Only what's recent.** Sessions idle for over a week of your work are hidden and counted at the bottom, so the list stays short. Days you didn't open a session don't count, so nothing disappears while you're away.
 - **Quiet.** No notifications, no badges. You look when you want to.
 
 To start or archive a session, or to find an older one, use the app's own sidebar.
@@ -28,7 +28,7 @@ Sessions are sorted into sections. Inside each section they're grouped by repo (
 - **Needs you**: the session is idle and waiting on you. A red dot means it's blocked until you answer: a question card, a plan to approve, an "Allow / Deny" prompt, or something the session marked as blocking. A session that says it's done stays here until you archive it.
 - **Working** (green dot): Claude is mid-turn, or a helper agent or background job it started is still running.
 - **Waiting** (dimmed): idle, but only waiting on CI or another PR.
-- Sessions idle for over a week are only counted, at the bottom.
+- Sessions idle since before your last 7 working days are only counted, at the bottom. A working day is a day you opened a session; scheduled runs nobody opened don't count. Days you were away don't count either.
 
 <p>
   <img src="docs/stuck.png" alt="Three stuck sessions on top, each with a line saying why" width="400" align="top">
@@ -37,7 +37,7 @@ Sessions are sorted into sections. Inside each section they're grouped by repo (
 
 Click a row to open the session, or click a PR number to open it on GitHub.
 
-At the bottom, **PRs** lists the open PRs that your sessions work on, under the same one-week rule as the session list. Click "PRs" to fold the list.
+At the bottom, **PRs** lists the open PRs that your sessions work on, under the same rule as the session list. Click "PRs" to fold the list.
 
 <img src="docs/prs.png" alt="The PR list, grouped by repo, with a colored dot and a note for each PR" width="486">
 
@@ -91,7 +91,7 @@ cd ~/workspace/blackroija && ./build.sh && pkill -x blackroija; sleep 1; open "b
 
 The window shows sessions from every folder, grouped by the folder name of their repo, in name order. It finds the repo by its git folder, so worktrees count too.
 
-The PR list shows the open PRs that the sessions in the list work on: sessions that are working, or were active within the last week. When a session goes quiet for over a week, its PRs drop out with it, and a PR no session works on isn't listed. Nothing to set up. A PR opened by someone else is marked with their GitHub name.
+The PR list shows the open PRs that the sessions in the list work on: sessions that are working, or were active within your last 7 working days. When a session drops out of the list, its PRs drop out with it, and a PR no session works on isn't listed. Nothing to set up. A PR opened by someone else is marked with their GitHub name.
 
 ## How it works
 
