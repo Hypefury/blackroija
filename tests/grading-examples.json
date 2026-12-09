@@ -14,6 +14,13 @@
     ]
   },
   {
+    "name": "Still waiting on its PR's checks and review, says it needs nothing and will report back",
+    "reply": "**Status:** Still waiting on the checks for [PR 330: stop the nightly export from holding a database connection while it waits on the uploader](https://github.com/example-org/example-app/pull/330).\n\n**Needs you:** nothing for now.\n\n**A ✓ The automatic reviewer's comment is answered.** It reviewed the first version of the PR and flagged the same problem my own review found: a busy lock marking an export as failed for good. The latest version already fixes it, so I replied with where it's fixed and which test covers it, and closed the comment.\n\n**B ... Still running:**\n\n- the PR's automatic tests;\n- the automatic reviewer's pass over the latest version;\n- the final review of the whole PR.\n\nI'll handle whatever they find.\n\n**C The PR is 4 commits behind main.** I'll bring it up to date once, when you ask to merge, as the project's rules say. Nothing is merged.\n\n**What I need from you**\n\nNothing.",
+    "expected": [
+      "waiting"
+    ]
+  },
+  {
     "name": "Asks you to run a command now, while it waits on another PR",
     "reply": "**Status:** I'm waiting for [PR 431: ask to re-sync the calendar when a new account is linked](https://github.com/example-org/example-app/pull/431) to merge. I check every 5 minutes.\n\n**Why I'll stop before the merge:** this PR's database change has to be on production before the code merges, and I don't have production's database access.\n\n**What I need from you**\n\n**12.** Meanwhile, run `npm run migrate:prod` now from the PR's branch and tell me when it's done, so I can merge right after PR 431 lands.",
     "expected": [

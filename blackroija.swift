@@ -87,7 +87,7 @@ enum Effort: String, Codable {
 
 // Bump when the triage instructions change, so saved answers made with the
 // old ones are asked again.
-let gradeInstructionsVersion = 5
+let gradeInstructionsVersion = 6
 
 struct Grade: Codable {
     let replyId: String
@@ -271,7 +271,12 @@ enum Grader {
         exception: the agent says what it does itself once the checks or tests pass, such \
         as merging the PR or going on to the next one ("I'll merge it when the tests pass", \
         "After it merges, I'll do the same for the next one"). Then the person already said \
-        to merge and the agent is still at work, so it is "waiting".
+        to merge and the agent is still at work, so it is "waiting". The other exception: the \
+        message opens by saying the agent is still waiting on the PR's checks or review bot, \
+        says it will handle what they find and report back when they finish, and doesn't call \
+        the PR done or ready yet ("Status: still waiting on the checks", "Nothing is merged", \
+        "What I need from you: nothing"). Its own checking isn't finished, so it is "waiting"; \
+        the person is asked once the agent reports back.
 
         effort, the hardest of everything the message asks for:
         - "click": answer yes or no, approve, merge, or pick one of the options offered, \
