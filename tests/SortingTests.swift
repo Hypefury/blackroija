@@ -481,7 +481,62 @@ enum SortingTests {
                 print("FAIL  \(m.name): rows \(got), should be \(m.expected)")
             }
         }
-        let total = cases.count + rows.count + fresh.count + merges.count
+        // A snoozed session leaves the list until its time, or until it
+        // finishes something new.
+        let hour: TimeInterval = 3600
+        func snoozed(_ name: String, activity: Activity = .idle, activeSince: TimeInterval = 0,
+                     until: TimeInterval = hour, expected: String)
+            -> (name: String, session: Session, snoozes: [String: Snooze], expected: String) {
+            let snoozedAt = now.addingTimeInterval(-2 * hour)
+            let s = Session(id: "z", title: "Made-up snoozed", project: "app", activity: activity,
+                            lastActivity: snoozedAt.addingTimeInterval(activeSince), prs: [],
+                            grade: .none, appStatus: .finished)
+            return (name, s, ["z": Snooze(until: now.addingTimeInterval(until), activity: snoozedAt)], expected)
+        }
+        let snoozes: [(name: String, session: Session, snoozes: [String: Snooze], expected: String)] = [
+            snoozed("A snoozed session is hidden until its time", expected: "snoozed"),
+            snoozed("A snoozed session comes back once its time passes", until: -60, expected: "shown"),
+            snoozed("A snoozed session comes back when it replies again", activeSince: hour, expected: "shown"),
+            snoozed("A snoozed session that works again stays snoozed until it replies",
+                    activity: .working, activeSince: hour, expected: "snoozed"),
+        ]
+        for z in snoozes {
+            let g = arrange([z.session], now: now, snoozes: z.snoozes)
+            let shown = (g.needsYou + g.answer + g.quiet + g.working).contains { $0.id == "z" }
+            let got = g.snoozed.contains { $0.id == "z" } ? (shown ? "both" : "snoozed") : (shown ? "shown" : "hidden")
+            if got == z.expected {
+                print("ok    \(z.name)")
+            } else {
+                failed += 1
+                print("FAIL  \(z.name): \(got), should be \(z.expected)")
+            }
+        }
+        // Snooze times: Monday morning is offered unless it's tomorrow.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        func at3pm(_ text: String) -> Date { ISO8601DateFormatter().date(from: text + "T15:00:00Z")! }
+        let choices: [(name: String, now: Date, expected: [String])] = [
+            ("On a Wednesday, Monday morning is five days on", at3pm("2026-12-16"),
+             ["2026-12-17 09:00", "2026-12-21 09:00"]),
+            ("On a Monday, Monday morning is next week's", at3pm("2026-12-14"),
+             ["2026-12-15 09:00", "2026-12-21 09:00"]),
+            ("On a Sunday, tomorrow morning is Monday morning: offered once", at3pm("2026-12-20"),
+             ["2026-12-21 09:00"]),
+        ]
+        let printed = DateFormatter()
+        printed.dateFormat = "yyyy-MM-dd HH:mm"
+        printed.timeZone = calendar.timeZone
+        printed.locale = Locale(identifier: "en_US_POSIX")
+        for c in choices {
+            let got = snoozeChoices(now: c.now, calendar: calendar).dropFirst(2).map { printed.string(from: $0.until) }
+            if got == c.expected {
+                print("ok    \(c.name)")
+            } else {
+                failed += 1
+                print("FAIL  \(c.name): \(got), should be \(c.expected)")
+            }
+        }
+        let total = cases.count + rows.count + fresh.count + merges.count + snoozes.count + choices.count
         print("\(total - failed) of \(total) passed")
         try? FileManager.default.removeItem(atPath: scratch)
         exit(failed == 0 ? 0 : 1)

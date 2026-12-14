@@ -38,6 +38,8 @@ Sessions are sorted into sections. Inside each section they're grouped by repo (
 
 Click a row to open the session, or click a PR number to open it on GitHub.
 
+Right-click a row to snooze it for an hour, three hours, until tomorrow or Monday at 9:00, or until a time you pick. A snoozed session leaves the list until then, or sooner if it replies again. Snoozing a row of repeated runs snoozes them all; a new run still shows. Snoozed sessions are counted at the bottom: click "snoozed" to list them with their time, and right-click one to wake it now. Snoozes are kept in `~/Library/Application Support/blackroija/snoozed.json`.
+
 At the bottom, **PRs** lists the open PRs that your sessions work on, under the same rule as the session list. Click "PRs" to fold the list.
 
 <img src="docs/prs.png" alt="The PR list, grouped by repo, with a colored dot and a note for each PR" width="486">

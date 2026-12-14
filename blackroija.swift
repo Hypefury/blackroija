@@ -26,6 +26,7 @@ let home = FileManager.default.homeDirectoryForCurrentUser.path
 let sessionsRoot = "\(home)/Library/Application Support/Claude/claude-code-sessions"
 let transcriptsRoot = "\(home)/.claude/projects"
 let gradesFile = "\(home)/Library/Application Support/blackroija/grades.json"
+let snoozesFile = "\(home)/Library/Application Support/blackroija/snoozed.json"
 // The desktop app's log, and the one before it (it starts a new one at 10 MB).
 let appLog = "\(home)/Library/Logs/Claude/main.log"
 let appLogBefore = "\(home)/Library/Logs/Claude/main1.log"
@@ -134,6 +135,66 @@ struct Session: Identifiable {
     var stopped: String? = nil
     // A command it started in the background still runs; it wakes when done.
     var commandRunning = false
+}
+
+/// A session you put aside until `until`. It comes back sooner once it
+/// finishes something new: it's idle and its last activity moved past
+/// `activity`, the one it had when you snoozed it.
+struct Snooze: Codable, Equatable {
+    let until: Date
+    let activity: Date
+
+    func holds(_ session: Session, now: Date) -> Bool {
+        guard now < until else { return false }
+        // A second's slack: the saved date may not round-trip exactly.
+        return !(session.activity == .idle && session.lastActivity.timeIntervalSince(activity) > 1)
+    }
+}
+
+/// The ready-made snooze times in a row's right-click menu.
+func snoozeChoices(now: Date, calendar: Calendar = .current) -> [(label: String, until: Date)] {
+    func morning(inDays days: Int) -> Date {
+        let day = calendar.date(byAdding: .day, value: days, to: now) ?? now
+        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+    }
+    var list: [(label: String, until: Date)] = [
+        ("For 1 hour", now.addingTimeInterval(3600)),
+        ("For 3 hours", now.addingTimeInterval(3 * 3600)),
+        ("Until tomorrow morning", morning(inDays: 1)),
+    ]
+    // Weekdays run 1 (Sunday) to 7; on a Monday this means next Monday.
+    let toMonday = (9 - calendar.component(.weekday, from: now)) % 7
+    let days = toMonday == 0 ? 7 : toMonday
+    if days > 1 { list.append(("Until Monday morning", morning(inDays: days))) }
+    return list
+}
+
+/// "9:00" today, "tomorrow 9:00", "Wed 9:00" this week, else "12 Jan 9:00".
+func snoozeTime(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+    let time = DateFormatter()
+    time.timeStyle = .short
+    if calendar.isDate(date, inSameDayAs: now) { return time.string(from: date) }
+    if calendar.isDateInTomorrow(date) { return "tomorrow \(time.string(from: date))" }
+    let format = DateFormatter()
+    format.setLocalizedDateFormatFromTemplate(date.timeIntervalSince(now) < 6 * 24 * 3600 ? "EEE jmm" : "d MMM jmm")
+    return format.string(from: date)
+}
+
+/// Asks for a snooze time of your own; nil if you cancel.
+func askSnoozeTime(now: Date) -> Date? {
+    let picker = NSDatePicker()
+    picker.datePickerStyle = .textFieldAndStepper
+    picker.datePickerElements = [.yearMonthDay, .hourMinute]
+    picker.minDate = now
+    picker.dateValue = snoozeChoices(now: now)[2].until
+    picker.sizeToFit()
+    let alert = NSAlert()
+    alert.messageText = "Snooze until"
+    alert.accessoryView = picker
+    alert.addButton(withTitle: "Snooze")
+    alert.addButton(withTitle: "Cancel")
+    NSApp.activate(ignoringOtherApps: true)
+    return alert.runModal() == .alertFirstButtonReturn ? picker.dateValue : nil
 }
 
 struct SessionPR: Hashable {
@@ -712,6 +773,41 @@ final class Store: ObservableObject {
            let saved = try? JSONDecoder().decode([String: Grade].self, from: data) {
             grades = saved
         }
+        if let data = FileManager.default.contents(atPath: snoozesFile),
+           let saved = try? JSONDecoder().decode([String: Snooze].self, from: data) {
+            snoozes = saved
+        }
+    }
+
+    // Sessions you snoozed, by id. Touched only on the main thread.
+    @Published var snoozes: [String: Snooze] = [:]
+
+    func snooze(_ list: [Session], until: Date) {
+        for s in list { snoozes[s.id] = Snooze(until: until, activity: s.lastActivity) }
+        saveSnoozes()
+    }
+
+    func wake(_ ids: [String]) {
+        for id in ids { snoozes[id] = nil }
+        saveSnoozes()
+    }
+
+    // Forgets snoozes that ended. One whose session isn't listed right now
+    // is kept until its time.
+    private func pruneSnoozes() {
+        let kept = snoozes.filter { id, snooze in
+            guard now < snooze.until else { return false }
+            return sessions.first { $0.id == id }.map { snooze.holds($0, now: now) } ?? true
+        }
+        if kept != snoozes { snoozes = kept; saveSnoozes() }
+    }
+
+    private func saveSnoozes() {
+        let dir = (snoozesFile as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(snoozes) {
+            try? data.write(to: URL(fileURLWithPath: snoozesFile), options: .atomic)
+        }
     }
 
     func start() {
@@ -732,6 +828,7 @@ final class Store: ObservableObject {
                 case .success(let list):
                     self.sessions = list
                     self.loaded = true
+                    self.pruneSnoozes()
                     if !prRepoList(list).isSubset(of: self.prRepos) { self.fetchPRs() }
                     self.error = nil
                 case .failure(let err):
@@ -1276,6 +1373,11 @@ struct Row: View {
     // and what clicking that count does: fold or unfold the older runs.
     var repeats = 1
     var toggleRepeats: (() -> Void)? = nil
+    // Its right-click menu: snooze it until a time, or, once snoozed (until
+    // `snoozedUntil`), bring it back.
+    var snooze: ((Date) -> Void)? = nil
+    var snoozedUntil: Date? = nil
+    var wake: (() -> Void)? = nil
 
     // Clicking the row opens the session; clicking the PR number opens the
     // PR on GitHub (a button inside the row takes the click first).
@@ -1319,6 +1421,22 @@ struct Row: View {
         .contentShape(Rectangle())
         .padding(.vertical, 2).padding(.horizontal, 4)
         .onTapGesture { openSession(session.id) }
+        .contextMenu {
+            if let wake {
+                Button("Wake now") { wake() }
+            } else if let snooze {
+                Menu("Snooze") {
+                    ForEach(snoozeChoices(now: Date()), id: \.label) { choice in
+                        Button(choice.label) { snooze(choice.until) }
+                    }
+                    Divider()
+                    // After the menu closes, so the dialog isn't opened from inside it.
+                    Button("Until…") {
+                        DispatchQueue.main.async { if let until = askSnoozeTime(now: Date()) { snooze(until) } }
+                    }
+                }
+            }
+        }
     }
 
     private var shownPRs: [SessionPR] { prsToShow(session.prs) }
@@ -1333,6 +1451,7 @@ struct Row: View {
     private var detail: String {
         var parts: [String] = []
         parts.append(session.activity == .working ? "working" : "idle \(age(session.lastActivity, now: now))")
+        if let snoozedUntil { parts.append("until \(snoozeTime(snoozedUntil, now: now))") }
         return parts.joined(separator: " · ")
     }
 }
@@ -1553,9 +1672,13 @@ func isFresh(_ session: Session, since: Date) -> Bool {
 }
 
 /// Splits sessions the way the window shows them.
-func arrange(_ sessions: [Session], now: Date, problems: [String: String] = [:]) -> (stuck: [(session: Session, reason: String)], answer: [Session], needsYou: [Session], working: [Session], quiet: [Session], stale: Int) {
+/// Snoozed sessions leave every section until their snooze ends.
+func arrange(_ sessions: [Session], now: Date, problems: [String: String] = [:], snoozes: [String: Snooze] = [:]) -> (stuck: [(session: Session, reason: String)], answer: [Session], needsYou: [Session], working: [Session], quiet: [Session], snoozed: [Session], stale: Int) {
     let since = freshSince(sessions, now: now)
-    let all = sessions.filter { isFresh($0, since: since) }
+    let fresh = sessions.filter { isFresh($0, since: since) }
+    let isSnoozed = { (s: Session) in snoozes[s.id]?.holds(s, now: now) ?? false }
+    let snoozed = fresh.filter(isSnoozed).sorted { snoozes[$0.id]!.until < snoozes[$1.id]!.until }
+    let all = fresh.filter { !isSnoozed($0) }
     // Stuck sessions get their own section on top; the rest split as before.
     // Every list is newest first: the session that replied most recently
     // comes first.
@@ -1568,7 +1691,7 @@ func arrange(_ sessions: [Session], now: Date, problems: [String: String] = [:])
     let needsYou = recent.filter { $0.needsYou && !$0.blockedOnYou }.sorted { $0.lastActivity > $1.lastActivity }
     let working = recent.filter { $0.activity == .working }.sorted { $0.lastActivity > $1.lastActivity }
     let quiet = recent.filter { $0.activity == .idle && !$0.needsYou }.sorted { $0.lastActivity > $1.lastActivity }
-    return (stuck, answer, needsYou, working, quiet, sessions.count - all.count)
+    return (stuck, answer, needsYou, working, quiet, snoozed, sessions.count - fresh.count)
 }
 
 struct ContentView: View {
@@ -1576,6 +1699,7 @@ struct ContentView: View {
     @State private var showPRs = true
     // Merged rows whose older runs are unfolded, by `MergedRow.key`.
     @State private var unfolded: Set<String> = []
+    @State private var showSnoozed = false
     // Space above each section heading. The list has no top padding, so the
     // first heading still sits 22 from the top.
     private let sectionGap: CGFloat = 22
@@ -1583,7 +1707,7 @@ struct ContentView: View {
     var body: some View {
         let now = store.now
         let problems = prProblems(store.openPRs)
-        let groups = arrange(store.sessions, now: now, problems: problems)
+        let groups = arrange(store.sessions, now: now, problems: problems, snoozes: store.snoozes)
 
         VStack(spacing: 0) {
         ScrollView {
@@ -1600,7 +1724,8 @@ struct ContentView: View {
                             .padding(.leading, 4).padding(.top, 2)
                         ForEach(group.sessions) { s in
                             Row(session: s, now: now, dimmed: false,
-                                problems: problems, stuck: groups.stuck.first { $0.session.id == s.id }?.reason)
+                                problems: problems, stuck: groups.stuck.first { $0.session.id == s.id }?.reason,
+                                snooze: { store.snooze([s], until: $0) })
                         }
                         .padding(.leading, 12)
                     }
@@ -1610,8 +1735,21 @@ struct ContentView: View {
                         now: now, problems: problems)
                 section("Working", groups.working, now: now, problems: problems)
                 section("Waiting", groups.quiet, now: now, dimmed: true, problems: problems)
-                if groups.stuck.isEmpty && groups.answer.isEmpty && groups.needsYou.isEmpty && groups.working.isEmpty && groups.quiet.isEmpty && store.error == nil && store.loaded {
+                if groups.stuck.isEmpty && groups.answer.isEmpty && groups.needsYou.isEmpty && groups.working.isEmpty && groups.quiet.isEmpty && groups.snoozed.isEmpty && store.error == nil && store.loaded {
                     Text("No recent sessions.").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                if !groups.snoozed.isEmpty {
+                    Text("\(showSnoozed ? "▾" : "▸") \(groups.snoozed.count) snoozed")
+                        .font(.system(size: 12)).foregroundStyle(.tertiary)
+                        .contentShape(Rectangle())
+                        .onTapGesture { showSnoozed.toggle() }
+                    if showSnoozed {
+                        ForEach(groups.snoozed) { s in
+                            Row(session: s, now: now, dimmed: true, problems: problems,
+                                snoozedUntil: store.snoozes[s.id]?.until, wake: { store.wake([s.id]) })
+                        }
+                        .padding(.leading, 12)
+                    }
                 }
                 if groups.stale > 0 {
                     Text("\(groups.stale) older")
@@ -1734,10 +1872,13 @@ struct ContentView: View {
                     Row(session: row.session, now: now, dimmed: dimmed, problems: problems, repeats: row.count,
                         toggleRepeats: {
                             if unfolded.contains(row.key) { unfolded.remove(row.key) } else { unfolded.insert(row.key) }
-                        })
+                        },
+                        // Snoozing a merged row snoozes all its runs; a new run still shows.
+                        snooze: { store.snooze([row.session] + row.older, until: $0) })
                     if unfolded.contains(row.key) {
-                        ForEach(row.older) {
-                            Row(session: $0, now: now, dimmed: dimmed, problems: problems)
+                        ForEach(row.older) { older in
+                            Row(session: older, now: now, dimmed: dimmed, problems: problems,
+                                snooze: { store.snooze([older], until: $0) })
                         }
                         .padding(.leading, 16)
                     }
