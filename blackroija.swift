@@ -1739,8 +1739,10 @@ struct ContentView: View {
                     Text("No recent sessions.").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 if !groups.snoozed.isEmpty {
+                    // Styled like a repo's name over its rows.
                     Text("\(showSnoozed ? "▾" : "▸") \(groups.snoozed.count) snoozed")
-                        .font(.system(size: 12)).foregroundStyle(.tertiary)
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                        .padding(.leading, 4)
                         .contentShape(Rectangle())
                         .onTapGesture { showSnoozed.toggle() }
                     if showSnoozed {
