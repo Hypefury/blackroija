@@ -1739,12 +1739,12 @@ struct ContentView: View {
                     Text("No recent sessions.").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 if !groups.snoozed.isEmpty {
-                    // Styled like a repo's name over its rows.
-                    Text("\(showSnoozed ? "▾" : "▸") \(groups.snoozed.count) snoozed")
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
-                        .padding(.leading, 4)
+                    // A section heading, folded until you click it, like "PRs".
+                    Text("\(showSnoozed ? "▾" : "▸") Snoozed (\(groups.snoozed.count))")
+                        .font(.system(size: 12, weight: .bold)).foregroundStyle(.secondary)
                         .contentShape(Rectangle())
                         .onTapGesture { showSnoozed.toggle() }
+                        .padding(.top, sectionGap)
                     if showSnoozed {
                         ForEach(groups.snoozed) { s in
                             Row(session: s, now: now, dimmed: true, problems: problems,
