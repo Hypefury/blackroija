@@ -94,6 +94,21 @@ final class FakeLog {
     }
     nonisolated(unsafe) static var openFiles: [FileHandle] = []
 
+    /// A watch (Monitor) on CI or a review bot, started `minutesAgo` with a
+    /// time limit of `limitMinutes`. It writes no file until something happens.
+    func startWatch(_ task: String, minutesAgo: Double = 0, limitMinutes: Double = 30) {
+        toolCall("Monitor")
+        let at = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-minutesAgo * 60))
+        add(["type": "user", "uuid": uuid(), "timestamp": at,
+             "toolUseResult": ["taskId": task, "timeoutMs": limitMinutes * 60_000, "persistent": false],
+             "message": ["role": "user", "content": [["type": "tool_result", "content": "Monitor started (task \(task))."]]]])
+    }
+
+    /// Something the watch saw: it wakes the session, but the watch goes on.
+    func watchEvent(_ task: String, _ event: String) {
+        you("<task-notification><task-id>\(task)</task-id><summary>Monitor event: \"PR 101 review\"</summary><event>\(event)</event></task-notification>")
+    }
+
     /// A helper agent started in the background, writing to its own log.
     func startAgent(_ agent: String, logMinutesOld: Double = 0) {
         toolCall("Agent")
@@ -361,6 +376,40 @@ let cases: [Case] = [
              l.reply("All tests pass. Say merge and I'll merge it.")
          },
          effort: .click,
+         expected: "Needs you"),
+    Case(name: "Log: a watch on the review bot keeps a session that waits on it under Waiting",
+         log: { l in
+             l.you("Get the review done"); l.startWatch("m1", minutesAgo: 5)
+             l.reply("The review bot hasn't reviewed the latest commit yet. I'm watching for it and will report when it's in.")
+         },
+         appStatus: .reviewReady("watching for the review bot"),
+         effort: .waiting, prs: [101: "open"],
+         expected: "Waiting"),
+    Case(name: "Log: a watch still runs after an event it saw",
+         log: { l in
+             l.you("Get the review done"); l.startWatch("m1", minutesAgo: 5)
+             l.watchEvent("m1", "checks: pass")
+             l.reply("Checks pass. Still watching for the review bot.")
+         },
+         appStatus: .reviewReady("watching for the review bot"),
+         effort: .waiting, prs: [101: "open"],
+         expected: "Waiting"),
+    Case(name: "Log: a watch past its time limit doesn't count",
+         log: { l in
+             l.you("Get the review done"); l.startWatch("m1", minutesAgo: 40)
+             l.reply("The review bot hasn't reviewed the latest commit yet. I'm watching for it and will report when it's in.")
+         },
+         appStatus: .reviewReady("watching for the review bot"),
+         effort: .waiting, prs: [101: "open"],
+         expected: "Needs you"),
+    Case(name: "Log: a watch that said it expired doesn't count",
+         log: { l in
+             l.you("Get the review done"); l.startWatch("m1", minutesAgo: 5)
+             l.watchEvent("m1", "[Monitor expired after 30m with no events delivered.]")
+             l.reply("The review bot hasn't reviewed the latest commit yet. I'm watching for it and will report when it's in.")
+         },
+         appStatus: .reviewReady("watching for the review bot"),
+         effort: .waiting, prs: [101: "open"],
          expected: "Needs you"),
     Case(name: "Log: a question card nobody answered",
          log: { l in

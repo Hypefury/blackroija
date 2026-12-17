@@ -1125,6 +1125,11 @@ enum TranscriptReader {
     static func liveBackgroundWork(_ log: String, transcript: String, cliSessionId: String) -> BackgroundWork {
         var started: [String: (file: String, isAgent: Bool)] = [:]
         var finished = Set<String>()
+        // A watch (Monitor) on CI or a review bot: it writes nothing until
+        // something happens, so it counts until its end notice or its time
+        // limit. One with no time limit lasts the whole session: left out.
+        var watches = Set<String>()
+        let now = Date()
         let subagents = ((transcript as NSString).deletingLastPathComponent as NSString)
             .appendingPathComponent("\(cliSessionId)/subagents")
         for line in log.split(separator: "\n") {
@@ -1132,6 +1137,10 @@ enum TranscriptReader {
                 // An agent that stopped with work of its own still running says
                 // it may resume and notifies again if it does: not finished yet.
                 if line.contains("may resume on its own") { continue }
+                // A watch's event wakes the session, but the watch goes on
+                // until it says it expired or timed out, or sends a status.
+                if line.contains("Monitor event:"), !line.contains("<status>"),
+                   !line.contains("[Monitor expired"), !line.contains("[Monitor timed out") { continue }
                 for id in matches(#"<task-id>([^<]+)</task-id>"#, in: line) { finished.insert(id) }
                 continue
             }
@@ -1142,6 +1151,11 @@ enum TranscriptReader {
             if let id = result["backgroundTaskId"] as? String,
                let file = matches(#"Output is being written to: (\S+?\.output)"#, in: line).first {
                 started[id] = (file, false)
+            } else if let id = result["taskId"] as? String,
+                      let limit = (result["timeoutMs"] as? NSNumber)?.doubleValue,
+                      result["persistent"] as? Bool != true {
+                let at = (json["timestamp"] as? String).flatMap(parseTimestamp) ?? now
+                if now.timeIntervalSince(at) < limit / 1000 { watches.insert(id) } else { watches.remove(id) }
             } else if result["isAsync"] as? Bool == true, let id = result["agentId"] as? String {
                 started[id] = ("\(subagents)/agent-\(id).jsonl", true)
             } else if let id = result["resumedAgentId"] as? String {
@@ -1170,8 +1184,8 @@ enum TranscriptReader {
             else { continue }
             started[id] = ("\(subagents)/agent-\(id).jsonl", true)
         }
-        let now = Date()
         var work = BackgroundWork()
+        if !watches.subtracting(finished).isEmpty { work.tracked = true; work.commands = true }
         var quietCommands: [String] = []
         for (id, job) in started where !finished.contains(id) {
             work.tracked = true
@@ -1188,6 +1202,15 @@ enum TranscriptReader {
         // a dead or forgotten one has closed it.
         if !work.commands, OpenFiles.anyHeldOpen(quietCommands) { work.commands = true }
         return work
+    }
+
+    // A log line's time, like "2026-01-02T03:04:05.678Z".
+    static func parseTimestamp(_ text: String) -> Date? {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = format.date(from: text) { return date }
+        format.formatOptions = [.withInternetDateTime]
+        return format.date(from: text)
     }
 
     // The session's last act was a question card or a plan to approve, with
