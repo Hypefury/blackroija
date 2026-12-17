@@ -61,6 +61,14 @@ final class FakeLog {
         add(["type": "user", "uuid": uuid(), "message": ["role": "user", "content": text]])
     }
 
+    /// Your message sent with a note from the app, as a list of text parts
+    /// (a button's answer often comes this way).
+    func youWithNote(_ text: String) {
+        add(["type": "user", "uuid": uuid(), "message": ["role": "user", "content": [
+            ["type": "text", "text": "<system-reminder>\nLinked sessions now: none working.\n</system-reminder>\n\n"],
+            ["type": "text", "text": text]]]])
+    }
+
     /// Claude calls a tool; the turn goes on.
     func toolCall(_ name: String = "Bash", input: [String: Any] = [:]) {
         add(["type": "assistant", "uuid": uuid(), "message": [
@@ -588,7 +596,34 @@ enum SortingTests {
                 print("FAIL  \(c.name): \(got), should be \(c.expected)")
             }
         }
+        // The reply Haiku reads stops at your last message, so a question
+        // you already answered isn't read as asked again.
+        let replies: [(name: String, build: (FakeLog) -> Void, expected: String)] = [
+            ("Reply after your answer sent with an app note leaves out the question you answered",
+             { l in
+                 l.you("Is PR 101 ready?")
+                 l.reply("All that's left is your approval. Approve PR 101 for merging?")
+                 l.youWithNote("Yes, merge it")
+                 l.toolCall()
+                 l.toolResult("ok")
+                 l.reply("The tests are running. I'll merge once they pass.")
+             },
+             "The tests are running. I'll merge once they pass."),
+        ]
+        for (i, r) in replies.enumerated() {
+            let log = FakeLog("reply\(i)")
+            r.build(log)
+            log.write()
+            let got = TranscriptReader.parse(path: log.path, cliSessionId: log.id).0.reply?.text ?? ""
+            if got == r.expected {
+                print("ok    \(r.name)")
+            } else {
+                failed += 1
+                print("FAIL  \(r.name): \(got.debugDescription), should be \(r.expected.debugDescription)")
+            }
+        }
         let total = cases.count + rows.count + fresh.count + merges.count + snoozes.count + choices.count
+            + replies.count
         print("\(total - failed) of \(total) passed")
         try? FileManager.default.removeItem(atPath: scratch)
         exit(failed == 0 ? 0 : 1)

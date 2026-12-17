@@ -86,9 +86,9 @@ enum Effort: String, Codable {
     var needsYou: Bool { self != .waiting }
 }
 
-// Bump when the triage instructions change, so saved answers made with the
-// old ones are asked again.
-let gradeInstructionsVersion = 6
+// Bump when the triage instructions or the text sent with them change, so
+// saved answers made with the old ones are asked again.
+let gradeInstructionsVersion = 7
 
 struct Grade: Codable {
     let replyId: String
@@ -1323,8 +1323,12 @@ enum TranscriptReader {
             }
 
             // Collect Claude's text back to the previous message from the person.
+            // Your message, alone or sent with notes from the app (a list of
+            // text parts); a tool's result isn't one.
             if type == "user" {
                 if message["content"] is String { break }
+                let parts = message["content"] as? [[String: Any]] ?? []
+                if parts.contains(where: { $0["type"] as? String == "text" }) { break }
                 continue
             }
             let blocks = message["content"] as? [[String: Any]] ?? []
