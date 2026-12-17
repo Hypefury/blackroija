@@ -12,6 +12,7 @@ A floating macOS window, written in Swift, that lists your Claude Code sessions 
   pkill -x blackroija; sleep 1; open "blackroija.app"
   ```
   Without the `sleep`, `open` sometimes fails with error -600. Run it again if it does.
+- Before restarting, check which build is running (`pgrep -fl blackroija`). If it's another branch's copy of the app, ask before replacing it: restarting drops that branch's feature from the window.
 - You can't see the window. Say so in your report rather than implying you checked how it looks. Don't take full-screen screenshots to look for it: the window is often on another screen, and the capture records the user's mail and chats. Ask the user for a screenshot instead.
 
 ## Rules
