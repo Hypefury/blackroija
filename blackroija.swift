@@ -27,6 +27,7 @@ let sessionsRoot = "\(home)/Library/Application Support/Claude/claude-code-sessi
 let transcriptsRoot = "\(home)/.claude/projects"
 let gradesFile = "\(home)/Library/Application Support/blackroija/grades.json"
 let snoozesFile = "\(home)/Library/Application Support/blackroija/snoozed.json"
+let waitingFile = "\(home)/Library/Application Support/blackroija/waiting.json"
 // The desktop app's log, and the one before it (it starts a new one at 10 MB).
 let appLog = "\(home)/Library/Logs/Claude/main.log"
 let appLogBefore = "\(home)/Library/Logs/Claude/main1.log"
@@ -149,6 +150,14 @@ struct Snooze: Codable, Equatable {
         // A second's slack: the saved date may not round-trip exactly.
         return !(session.activity == .idle && session.lastActivity.timeIntervalSince(activity) > 1)
     }
+}
+
+/// You moved this session to Waiting when its last activity was `mark`. It
+/// stays there until it does something new.
+func movedToWaiting(_ session: Session, mark: Date?) -> Bool {
+    guard let mark, session.activity == .idle else { return false }
+    // A second's slack: the saved date may not round-trip exactly.
+    return session.lastActivity.timeIntervalSince(mark) <= 1
 }
 
 /// The ready-made snooze times in a row's right-click menu.
@@ -780,6 +789,24 @@ final class Store: ObservableObject {
            let saved = try? JSONDecoder().decode([String: Snooze].self, from: data) {
             snoozes = saved
         }
+        if let data = FileManager.default.contents(atPath: waitingFile),
+           let saved = try? JSONDecoder().decode([String: Date].self, from: data) {
+            waiting = saved
+        }
+    }
+
+    // Sessions you moved to Waiting: their last activity then, by id.
+    // Touched only on the main thread.
+    @Published var waiting: [String: Date] = [:]
+
+    func moveToWaiting(_ list: [Session]) {
+        for s in list { waiting[s.id] = s.lastActivity }
+        save(waiting, to: waitingFile)
+    }
+
+    func undoWaiting(_ ids: [String]) {
+        for id in ids { waiting[id] = nil }
+        save(waiting, to: waitingFile)
     }
 
     // Sessions you snoozed, by id. Touched only on the main thread.
@@ -803,13 +830,21 @@ final class Store: ObservableObject {
             return sessions.first { $0.id == id }.map { snooze.holds($0, now: now) } ?? true
         }
         if kept != snoozes { snoozes = kept; saveSnoozes() }
+        // A session moved to Waiting is forgotten once it does something new
+        // or leaves the list.
+        let waits = waiting.filter { id, mark in
+            sessions.first { $0.id == id }.map { $0.activity == .working || movedToWaiting($0, mark: mark) } ?? false
+        }
+        if waits != waiting { waiting = waits; save(waiting, to: waitingFile) }
     }
 
-    private func saveSnoozes() {
-        let dir = (snoozesFile as NSString).deletingLastPathComponent
+    private func saveSnoozes() { save(snoozes, to: snoozesFile) }
+
+    private func save<T: Encodable>(_ value: T, to file: String) {
+        let dir = (file as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(snoozes) {
-            try? data.write(to: URL(fileURLWithPath: snoozesFile), options: .atomic)
+        if let data = try? JSONEncoder().encode(value) {
+            try? data.write(to: URL(fileURLWithPath: file), options: .atomic)
         }
     }
 
@@ -1408,6 +1443,9 @@ struct Row: View {
     var snooze: ((Date) -> Void)? = nil
     var snoozedUntil: Date? = nil
     var wake: (() -> Void)? = nil
+    // Also in that menu: move it to Waiting, or undo that.
+    var moveToWaiting: (() -> Void)? = nil
+    var undoWaiting: (() -> Void)? = nil
 
     // Clicking the row opens the session; clicking the PR number opens the
     // PR on GitHub (a button inside the row takes the click first).
@@ -1466,6 +1504,8 @@ struct Row: View {
                     }
                 }
             }
+            if let moveToWaiting { Button("Move to Waiting") { moveToWaiting() } }
+            if let undoWaiting { Button("Undo Move to Waiting") { undoWaiting() } }
         }
     }
 
@@ -1702,25 +1742,28 @@ func isFresh(_ session: Session, since: Date) -> Bool {
 }
 
 /// Splits sessions the way the window shows them.
-/// Snoozed sessions leave every section until their snooze ends.
-func arrange(_ sessions: [Session], now: Date, problems: [String: String] = [:], snoozes: [String: Snooze] = [:]) -> (stuck: [(session: Session, reason: String)], answer: [Session], needsYou: [Session], working: [Session], quiet: [Session], snoozed: [Session], stale: Int) {
+/// Snoozed sessions leave every section until their snooze ends. Sessions
+/// you moved to Waiting (`waiting`) stay there until they do something new.
+func arrange(_ sessions: [Session], now: Date, problems: [String: String] = [:], snoozes: [String: Snooze] = [:],
+             waiting: [String: Date] = [:]) -> (stuck: [(session: Session, reason: String)], answer: [Session], needsYou: [Session], working: [Session], quiet: [Session], snoozed: [Session], stale: Int) {
     let since = freshSince(sessions, now: now)
     let fresh = sessions.filter { isFresh($0, since: since) }
     let isSnoozed = { (s: Session) in snoozes[s.id]?.holds(s, now: now) ?? false }
     let snoozed = fresh.filter(isSnoozed).sorted { snoozes[$0.id]!.until < snoozes[$1.id]!.until }
     let all = fresh.filter { !isSnoozed($0) }
+    let moved = { (s: Session) in movedToWaiting(s, mark: waiting[s.id]) }
     // Stuck sessions get their own section on top; the rest split as before.
     // Every list is newest first: the session that replied most recently
     // comes first.
-    let stuck = all.compactMap { s in stuckReason(s, problems: problems).map { (session: s, reason: $0) } }
+    let stuck = all.filter { !moved($0) }.compactMap { s in stuckReason(s, problems: problems).map { (session: s, reason: $0) } }
         .sorted { $0.session.lastActivity > $1.session.lastActivity }
     let stuckIds = Set(stuck.map(\.session.id))
     let recent = all.filter { !stuckIds.contains($0.id) }
     // Sessions blocked on your answer are listed before the rest that need you.
-    let answer = recent.filter(\.blockedOnYou).sorted { $0.lastActivity > $1.lastActivity }
-    let needsYou = recent.filter { $0.needsYou && !$0.blockedOnYou }.sorted { $0.lastActivity > $1.lastActivity }
+    let answer = recent.filter { $0.blockedOnYou && !moved($0) }.sorted { $0.lastActivity > $1.lastActivity }
+    let needsYou = recent.filter { $0.needsYou && !$0.blockedOnYou && !moved($0) }.sorted { $0.lastActivity > $1.lastActivity }
     let working = recent.filter { $0.activity == .working }.sorted { $0.lastActivity > $1.lastActivity }
-    let quiet = recent.filter { $0.activity == .idle && !$0.needsYou }.sorted { $0.lastActivity > $1.lastActivity }
+    let quiet = recent.filter { $0.activity == .idle && (!$0.needsYou || moved($0)) }.sorted { $0.lastActivity > $1.lastActivity }
     return (stuck, answer, needsYou, working, quiet, snoozed, sessions.count - fresh.count)
 }
 
@@ -1737,7 +1780,8 @@ struct ContentView: View {
     var body: some View {
         let now = store.now
         let problems = prProblems(store.openPRs)
-        let groups = arrange(store.sessions, now: now, problems: problems, snoozes: store.snoozes)
+        let groups = arrange(store.sessions, now: now, problems: problems, snoozes: store.snoozes,
+                             waiting: store.waiting)
 
         VStack(spacing: 0) {
         ScrollView {
@@ -1755,14 +1799,15 @@ struct ContentView: View {
                         ForEach(group.sessions) { s in
                             Row(session: s, now: now, dimmed: false,
                                 problems: problems, stuck: groups.stuck.first { $0.session.id == s.id }?.reason,
-                                snooze: { store.snooze([s], until: $0) })
+                                snooze: { store.snooze([s], until: $0) },
+                                moveToWaiting: { store.moveToWaiting([s]) })
                         }
                         .padding(.leading, 12)
                     }
                 }
                 // Red and orange sessions share one list, newest reply first.
                 section("Needs you", (groups.answer + groups.needsYou).sorted { $0.lastActivity > $1.lastActivity },
-                        now: now, problems: problems)
+                        now: now, problems: problems, canMoveToWaiting: true)
                 section("Working", groups.working, now: now, problems: problems)
                 section("Waiting", groups.quiet, now: now, dimmed: true, problems: problems)
                 if groups.stuck.isEmpty && groups.answer.isEmpty && groups.needsYou.isEmpty && groups.working.isEmpty && groups.quiet.isEmpty && groups.snoozed.isEmpty && store.error == nil && store.loaded {
@@ -1891,7 +1936,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private func section(_ name: String, _ list: [Session], now: Date, dimmed: Bool = false, urgent: Bool = false,
-                         problems: [String: String] = [:]) -> some View {
+                         problems: [String: String] = [:], canMoveToWaiting: Bool = false) -> some View {
         if !list.isEmpty {
             let groups = byApp(list).map { (app: $0.app, rows: mergeRepeats($0.sessions)) }
             Text("\(name) (\(groups.map(\.rows.count).reduce(0, +)))").font(.system(size: 12, weight: .bold))
@@ -1906,11 +1951,16 @@ struct ContentView: View {
                             if unfolded.contains(row.key) { unfolded.remove(row.key) } else { unfolded.insert(row.key) }
                         },
                         // Snoozing a merged row snoozes all its runs; a new run still shows.
-                        snooze: { store.snooze([row.session] + row.older, until: $0) })
+                        snooze: { store.snooze([row.session] + row.older, until: $0) },
+                        moveToWaiting: canMoveToWaiting ? { store.moveToWaiting([row.session] + row.older) } : nil,
+                        undoWaiting: store.waiting[row.session.id] == nil ? nil
+                            : { store.undoWaiting(([row.session] + row.older).map(\.id)) })
                     if unfolded.contains(row.key) {
                         ForEach(row.older) { older in
                             Row(session: older, now: now, dimmed: dimmed, problems: problems,
-                                snooze: { store.snooze([older], until: $0) })
+                                snooze: { store.snooze([older], until: $0) },
+                                moveToWaiting: canMoveToWaiting ? { store.moveToWaiting([older]) } : nil,
+                                undoWaiting: store.waiting[older.id] == nil ? nil : { store.undoWaiting([older.id]) })
                         }
                         .padding(.leading, 16)
                     }

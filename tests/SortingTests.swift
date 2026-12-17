@@ -571,6 +571,36 @@ enum SortingTests {
                 print("FAIL  \(z.name): \(got), should be \(z.expected)")
             }
         }
+        // A session you moved to Waiting stays there until it does something new.
+        func moved(_ name: String, activity: Activity = .idle, activeSince: TimeInterval = 0, question: String? = nil,
+                   expected: String) -> (name: String, session: Session, expected: String) {
+            let movedAt = now.addingTimeInterval(-2 * hour)
+            var s = Session(id: "w", title: "Made-up moved", project: "app", activity: activity,
+                            lastActivity: movedAt.addingTimeInterval(activeSince), prs: [],
+                            grade: .none, appStatus: .finished)
+            s.question = question
+            return (name, s, expected)
+        }
+        let waits: [(name: String, session: Session, expected: String)] = [
+            moved("A session moved to Waiting shows there", expected: "waiting"),
+            moved("A session with an open question moved to Waiting shows there",
+                  question: "Made-up question?", expected: "waiting"),
+            moved("A session moved to Waiting comes back when it replies again", activeSince: hour, expected: "needs you"),
+            moved("A session moved to Waiting that works again shows as working",
+                  activity: .working, activeSince: hour, expected: "working"),
+        ]
+        for w in waits {
+            let g = arrange([w.session], now: now, waiting: ["w": now.addingTimeInterval(-2 * hour)])
+            let got = g.quiet.contains { $0.id == "w" } ? "waiting"
+                : g.working.contains { $0.id == "w" } ? "working"
+                : (g.needsYou + g.answer).contains { $0.id == "w" } ? "needs you" : "elsewhere"
+            if got == w.expected {
+                print("ok    \(w.name)")
+            } else {
+                failed += 1
+                print("FAIL  \(w.name): \(got), should be \(w.expected)")
+            }
+        }
         // Snooze times: Monday morning is offered unless it's tomorrow.
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
@@ -622,7 +652,7 @@ enum SortingTests {
                 print("FAIL  \(r.name): \(got.debugDescription), should be \(r.expected.debugDescription)")
             }
         }
-        let total = cases.count + rows.count + fresh.count + merges.count + snoozes.count + choices.count
+        let total = cases.count + rows.count + fresh.count + merges.count + snoozes.count + waits.count + choices.count
             + replies.count
         print("\(total - failed) of \(total) passed")
         try? FileManager.default.removeItem(atPath: scratch)
