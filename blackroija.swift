@@ -218,6 +218,23 @@ private struct SessionFile: Decodable {
     let postTurnSummary: Summary?
     let postTurnSummaryFor: String?
     let lastAssistantUuid: String?
+    // Set when another session started this one.
+    struct Spawn: Decodable {
+        let sessionId: String?
+        let sideSession: Bool?
+        let userFork: Bool?
+        let wakeParent: Bool?
+    }
+    let spawnedFrom: Spawn?
+
+    /// The session that started this one and that the app wakes when this
+    /// one's turn ends. A fork you made yourself, or a hand-off that won't
+    /// wake it, doesn't count.
+    var wakes: String? {
+        guard let spawn = spawnedFrom, spawn.sideSession == true,
+              spawn.userFork != true, spawn.wakeParent != false else { return nil }
+        return spawn.sessionId
+    }
 }
 
 struct LastReply {
@@ -373,7 +390,7 @@ struct GradeError: LocalizedError {
 /// a grade can start a Haiku call). `prompt` is the tool named by an
 /// "Allow / Deny" prompt nobody answered.
 func classify(_ transcript: TranscriptState, askAppStatus: () -> AppStatus?, needsAction: String?,
-              askGrade: () -> GradeState, prompt: String?)
+              askGrade: () -> GradeState, prompt: String?, startedWorking: Int = 0)
     -> (activity: Activity, grade: GradeState, appStatus: AppStatus?, question: String?) {
     var activity = transcript.activity
     // The app's status, when it describes the reply the log ends on.
@@ -400,25 +417,38 @@ func classify(_ transcript: TranscriptState, askAppStatus: () -> AppStatus?, nee
         }
         if !staysIdle { activity = .working; grade = .none }
     }
-    // A helper agent still working: the session wakes when it's done, so
-    // it is working, unless its reply asks you something meanwhile.
-    if transcript.agentRunning {
-        var asksYou: Bool
+    // Whether its reply asks you something, for a session that wakes on its
+    // own once what it waits on is done. "Ready for review" with nothing for
+    // you to do is where it stands until then.
+    func asksYou() -> Bool {
         switch appStatus {
-        case .blocked: asksYou = true
-        // "Ready for review" with nothing for you to do is where it
-        // stands until its helper agent reports back.
+        case .blocked: return true
         case .reviewReady:
-            asksYou = !(needsAction ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .finished: asksYou = false
+            return !(needsAction ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .finished: return false
         case nil:
             switch grade {
-            case .graded(let g): asksYou = g.effort != .waiting && g.effort != .nothing
-            case .failed: asksYou = true
-            case .grading, .none: asksYou = false
+            case .graded(let g): return g.effort != .waiting && g.effort != .nothing
+            case .failed: return true
+            case .grading, .none: return false
             }
         }
-        if !asksYou { activity = .working; grade = .none; appStatus = nil }
+    }
+    // A helper agent still working: the session wakes when it's done, so
+    // it is working, unless its reply asks you something meanwhile.
+    if transcript.agentRunning && !asksYou() {
+        activity = .working; grade = .none; appStatus = nil
+    }
+    // Sessions it started still working: the app wakes it when they're
+    // done, so it waits, unless its reply asks you something meanwhile.
+    // They show under Working themselves, so it isn't counted there too.
+    // Once none works, its reply is read as usual.
+    if startedWorking > 0 && activity == .idle && transcript.question == nil && !asksYou() {
+        let need = startedWorking == 1
+            ? "Waiting for a session it started"
+            : "Waiting for \(startedWorking) sessions it started"
+        grade = .graded(Grade(replyId: transcript.reply?.id ?? "", need: need, effort: .waiting))
+        appStatus = nil
     }
     // An "Allow / Deny" prompt nobody answered: whatever it or its helper
     // agent was doing, it does nothing more until you click.
@@ -735,10 +765,24 @@ final class Store: ObservableObject {
         // `arrange`, from the same sessions.
         let since = freshSince(opened: files.compactMap { $0.lastFocusedAt.map { Date(timeIntervalSince1970: $0 / 1000) } },
                                now: Date())
-        return files.compactMap { load($0, since: since) }
+        var sessions = files.compactMap { load($0, since: since) }
+        // A session waiting on sessions it started is read again, now that
+        // it's known which of them still work.
+        let working = Set(sessions.filter { $0.activity == .working }.map(\.id))
+        var startedWorking: [String: Int] = [:]
+        for file in files where working.contains(file.sessionId) {
+            if let parent = file.wakes { startedWorking[parent, default: 0] += 1 }
+        }
+        for (i, session) in sessions.enumerated() where session.activity == .idle {
+            guard let count = startedWorking[session.id],
+                  let file = files.first(where: { $0.sessionId == session.id }),
+                  let again = load(file, since: since, startedWorking: count) else { continue }
+            sessions[i] = again
+        }
+        return sessions
     }
 
-    private func load(_ file: SessionFile, since: Date) -> Session? {
+    private func load(_ file: SessionFile, since: Date, startedWorking: Int = 0) -> Session? {
         guard let project = projectLabel(file) else { return nil }
 
         let last = Date(timeIntervalSince1970: (file.lastActivityAt ?? 0) / 1000)
@@ -749,7 +793,8 @@ final class Store: ObservableObject {
             askAppStatus: { currentAppStatus(file, replyId: transcript.reply?.id) },
             needsAction: file.postTurnSummary?.needs_action,
             askGrade: { gradeState(sessionId: file.sessionId, reply: transcript.reply, gradeIfNeeded: isRecent) },
-            prompt: prompts.values.first(where: { $0.session == file.sessionId })?.tool)
+            prompt: prompts.values.first(where: { $0.session == file.sessionId })?.tool,
+            startedWorking: startedWorking)
         let (activity, grade, appStatus, question) = (state.activity, state.grade, state.appStatus, state.question)
         let prs: [SessionPR] = (file.prs ?? []).compactMap { pr in
             guard let number = pr.prNumber, let repo = pr.repo else { return nil }

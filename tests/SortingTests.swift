@@ -13,6 +13,8 @@ struct Case {
     var activity: Activity = .idle
     var commandRunning = false
     var agentRunning = false
+    // How many sessions it started still work.
+    var startedWorking = 0
     var question: String? = nil
     var stopped: String? = nil
     // What the desktop app says about the last reply.
@@ -160,7 +162,8 @@ func section(_ c: Case, index: Int) -> String {
             guard let reply = transcript.reply else { return .none }
             return c.effort.map { .graded(Grade(replyId: reply.id, need: "", effort: $0)) } ?? .grading
         },
-        prompt: c.prompt)
+        prompt: c.prompt,
+        startedWorking: c.startedWorking)
     var problems: [String: String] = [:]
     let prs = c.prs.sorted { $0.key < $1.key }.map { number, state in
         let pr = SessionPR(number: number, repo: repo, state: state == "merged" ? "MERGED" : "OPEN")
@@ -238,6 +241,24 @@ let cases: [Case] = [
          expected: "Working"),
     Case(name: "Unanswered Allow / Deny prompt while a helper agent works (509e4d8)",
          agentRunning: true, effort: .waiting, prompt: "Bash",
+         expected: "Needs you"),
+    Case(name: "Sessions it started still work and the app says it finished",
+         startedWorking: 2, appStatus: .finished,
+         expected: "Waiting"),
+    Case(name: "A session it started still works and its reply asks nothing",
+         startedWorking: 1, effort: .nothing,
+         expected: "Waiting"),
+    Case(name: "A session it started still works, ready for review with nothing for you to do",
+         startedWorking: 1, appStatus: .reviewReady("Sessions started"), needsAction: "",
+         expected: "Waiting"),
+    Case(name: "A session it started still works but its reply asks you something",
+         startedWorking: 1, effort: .click,
+         expected: "Needs you"),
+    Case(name: "A session it started still works but the app says it's blocked on you",
+         startedWorking: 1, appStatus: .blocked("Pick a name"),
+         expected: "Needs you"),
+    Case(name: "A session it started still works but an Allow / Deny prompt is unanswered",
+         startedWorking: 1, effort: .nothing, prompt: "Bash",
          expected: "Needs you"),
     Case(name: "Done and asks nothing: it waits for you to archive it",
          effort: .nothing,
