@@ -1919,7 +1919,8 @@ struct ContentView: View {
                     .monospacedDigit().frame(minWidth: 34, alignment: .leading)
                 Text(pr.title).lineLimit(1).truncationMode(.tail)
                 if !notes.isEmpty {
-                    Text(notes.joined(separator: " · ")).italic().foregroundStyle(.secondary).fixedSize()
+                    Text(notes.joined(separator: " · ")).italic().foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
             }
