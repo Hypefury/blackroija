@@ -288,12 +288,12 @@ private struct SessionFile: Decodable {
     }
     let spawnedFrom: Spawn?
 
-    /// The session that started this one and that the app wakes when this
-    /// one's turn ends. A fork you made yourself, or a hand-off that won't
-    /// wake it, doesn't count.
-    var wakes: String? {
+    /// The session that started this one. A fork you made yourself doesn't
+    /// count. One that won't be woken when this one's turn ends still
+    /// counts: its reports reach it anyway.
+    var startedBy: String? {
         guard let spawn = spawnedFrom, spawn.sideSession == true,
-              spawn.userFork != true, spawn.wakeParent != false else { return nil }
+              spawn.userFork != true else { return nil }
         return spawn.sessionId
     }
 }
@@ -500,11 +500,14 @@ func classify(_ transcript: TranscriptState, askAppStatus: () -> AppStatus?, nee
     if transcript.agentRunning && !asksYou() {
         activity = .working; grade = .none; appStatus = nil
     }
-    // Sessions it started still working: the app wakes it when they're
-    // done, so it waits, unless its reply asks you something meanwhile.
-    // They show under Working themselves, so it isn't counted there too.
+    // Sessions it started still working: it waits on them, even when its
+    // reply or the app says it waits on you. What it asks you is usually
+    // theirs to settle, and they say so themselves when their turn ends.
+    // This is the one case where an idle session doesn't sit under Needs
+    // you. They show under Working themselves, so it isn't counted there
+    // too. A question card or an "Allow / Deny" prompt still needs you.
     // Once none works, its reply is read as usual.
-    if startedWorking > 0 && activity == .idle && transcript.question == nil && !asksYou() {
+    if startedWorking > 0 && activity == .idle && transcript.question == nil {
         let need = startedWorking == 1
             ? "Waiting for a session it started"
             : "Waiting for \(startedWorking) sessions it started"
@@ -868,7 +871,7 @@ final class Store: ObservableObject {
         let working = Set(sessions.filter { $0.activity == .working }.map(\.id))
         var startedWorking: [String: Int] = [:]
         for file in files where working.contains(file.sessionId) {
-            if let parent = file.wakes { startedWorking[parent, default: 0] += 1 }
+            if let parent = file.startedBy { startedWorking[parent, default: 0] += 1 }
         }
         for (i, session) in sessions.enumerated() where session.activity == .idle {
             guard let count = startedWorking[session.id],

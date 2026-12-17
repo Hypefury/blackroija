@@ -27,7 +27,7 @@ Sessions are sorted into sections. Inside each section they're grouped by repo (
 - **Stuck** (orange): the session stopped mid-turn (for example after a connection error), or it's idle while one of its PRs has failing checks or conflicts. A short line says which.
 - **Needs you**: the session is idle and waiting on you. A red dot means it's blocked until you answer: a question card, a plan to approve, an "Allow / Deny" prompt, or something the session marked as blocking. A session that says it's done stays here until you archive it.
 - **Working** (green dot): Claude is mid-turn, or a helper agent or background job it started is still running.
-- **Waiting** (dimmed): idle, but only waiting on CI or another PR.
+- **Waiting** (dimmed): idle, but only waiting on CI, another PR, or a session it started that's still working. While a session it started works, it waits here even if it asked you something, since that session will say what it needs when its turn ends. A question card or an "Allow / Deny" prompt still puts it under Needs you.
 - Sessions idle since before your last 7 working days are only counted, at the bottom. A working day is a day you opened a session; scheduled runs nobody opened don't count. Days you were away don't count either.
 - Sessions with the same title in a section, like a check scheduled to run every day, share one row: the newest run, with "×6" for how many there are. Click "×6" to list the older runs under it. When one of the runs is blocked on your answer, the row shows that one instead, with its red dot. A session with a PR keeps its own row.
 
