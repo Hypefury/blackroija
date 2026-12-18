@@ -370,6 +370,14 @@ let cases: [Case] = [
          appStatus: .reviewReady("corrected lookup running"),
          effort: .waiting,
          expected: "Waiting"),
+    Case(name: "Log: a server it left on for you, quiet for 50 minutes, isn't work in progress",
+         log: { l in
+             l.you("Run the model on the other machine so I can try it"); l.startCommand("b1", outputMinutesOld: 50, heldOpen: true)
+             l.reply("The model is running, so you can try it. Want a command that starts and stops it?")
+         },
+         appStatus: .finished,
+         effort: .nothing,
+         expected: "Needs you"),
     Case(name: "Log: background command silent for 20 minutes and closed doesn't count",
          log: { l in
              l.you("Find which folders hold the damaged files"); l.startCommand("b1", outputMinutesOld: 20)

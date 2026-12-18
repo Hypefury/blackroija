@@ -317,6 +317,9 @@ struct TranscriptState {
     let reply: LastReply?
     // Its turn ended but a command it started in the background still runs.
     var commandRunning = false
+    // That command has printed nothing for a while (a server left on, or a
+    // loop waiting on a remote job): it is no sign of work in progress.
+    var commandQuiet = false
     // Its turn ended but a helper agent it started still works and will wake it.
     var agentRunning = false
     var question: String? = nil
@@ -327,6 +330,7 @@ struct TranscriptState {
 struct BackgroundWork {
     var agents = false   // a helper agent still working
     var commands = false // a background command still running
+    var quietCommands = false // one that printed nothing for a while but still runs
     var tracked = false  // a job started and not finished, whether or not it still writes
 }
 
@@ -477,6 +481,9 @@ func classify(_ transcript: TranscriptState, askAppStatus: () -> AppStatus?, nee
     // (a test run), so it is working. A PR it offers for review while the
     // command watches its checks or review bot isn't ready yet: the session
     // wakes and may change it when the command ends, so it waits until then.
+    // A command that has printed nothing for a while is no work in progress:
+    // unless the reply says it waits on it, the session waits on you (a model
+    // server it left on for you to try).
     if transcript.commandRunning {
         var staysIdle = false
         if case .graded(let g) = grade {
@@ -485,7 +492,7 @@ func classify(_ transcript: TranscriptState, askAppStatus: () -> AppStatus?, nee
                 grade = .graded(Grade(replyId: g.replyId, need: "Waiting for its background job", effort: .waiting))
             }
         }
-        if !staysIdle { activity = .working; grade = .none }
+        if !staysIdle && !transcript.commandQuiet { activity = .working; grade = .none }
     }
     // Whether its reply asks you something, for a session that wakes on its
     // own once what it waits on is done. "Ready for review" with nothing for
@@ -1247,7 +1254,7 @@ enum TranscriptReader {
         // A command that prints nothing until it ends (a loop waiting on a
         // remote job) still runs while its shell holds the output file open;
         // a dead or forgotten one has closed it.
-        if !work.commands, OpenFiles.anyHeldOpen(quietCommands) { work.commands = true }
+        if !work.commands, OpenFiles.anyHeldOpen(quietCommands) { work.quietCommands = true }
         return work
     }
 
@@ -1351,7 +1358,7 @@ enum TranscriptReader {
                     parseDependsOnClock = true
                     let stalled = Date().timeIntervalSince(modified) > stalledAfter
                     let jobs = liveBackgroundWork(text, transcript: path, cliSessionId: id)
-                    if !stalled || jobs.agents || jobs.commands { return TranscriptState(activity: .working, reply: nil) }
+                    if !stalled || jobs.agents || jobs.commands || jobs.quietCommands { return TranscriptState(activity: .working, reply: nil) }
                     // You pressed stop: it waits on you, nothing is broken.
                     if type == "user", "\(message["content"] ?? "")".contains("[Request interrupted by user") {
                         return TranscriptState(activity: .idle, reply: nil)
@@ -1389,7 +1396,9 @@ enum TranscriptReader {
         let reply = replyParts.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
         if background.agents && reply.isEmpty { return TranscriptState(activity: .working, reply: nil) }
         return TranscriptState(activity: .idle, reply: reply.isEmpty ? nil : LastReply(id: id, text: reply),
-                               commandRunning: background.commands, agentRunning: background.agents)
+                               commandRunning: background.commands || background.quietCommands,
+                               commandQuiet: !background.commands && background.quietCommands,
+                               agentRunning: background.agents)
     }
 }
 
