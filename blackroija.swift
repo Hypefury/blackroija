@@ -533,6 +533,30 @@ func classify(_ transcript: TranscriptState, askAppStatus: () -> AppStatus?, nee
     return (activity, grade, appStatus, question)
 }
 
+/// The "Allow / Deny" prompts still open (by request id) after the app's
+/// log lines in `text`. A prompt closes when you answer it, when the app
+/// cancels it (it logs the request as "aborted"), or when its session is
+/// stopped or started again.
+func openPrompts(_ prompts: [String: (session: String, tool: String)], after text: String)
+    -> [String: (session: String, tool: String)] {
+    var prompts = prompts
+    for line in text.split(separator: "\n") {
+        if line.contains("Emitted tool permission request") {
+            let found = TranscriptReader.matches(#"request ([0-9a-f-]+) for (\S+) in session (local_[0-9a-f-]+)"#, groups: 3, in: line)
+            if found.count == 3 { prompts[found[0]] = (found[2], found[1]) }
+        } else if line.contains("Received permission response for") {
+            if let id = TranscriptReader.matches(#"response for ([0-9a-f-]+)"#, in: line).first { prompts[id] = nil }
+        } else if line.contains("Permission request "), line.hasSuffix(" aborted") {
+            if let id = TranscriptReader.matches(#"Permission request ([0-9a-f-]+) "#, in: line).first { prompts[id] = nil }
+        } else if line.contains("LocalSessions.interrupt:") || line.contains("Starting local session") {
+            if let session = TranscriptReader.matches(#"(local_[0-9a-f-]+)"#, in: line).first {
+                prompts = prompts.filter { $0.value.session != session }
+            }
+        }
+    }
+    return prompts
+}
+
 // MARK: - Store
 
 // MARK: - Updates (only for a copy Homebrew installed)
@@ -976,19 +1000,7 @@ final class Store: ObservableObject {
         }
         appLogOffset = offset + UInt64(data.count)
         text += String(decoding: data, as: UTF8.self)
-
-        for line in text.split(separator: "\n") {
-            if line.contains("Emitted tool permission request") {
-                let found = TranscriptReader.matches(#"request ([0-9a-f-]+) for (\S+) in session (local_[0-9a-f-]+)"#, groups: 3, in: line)
-                if found.count == 3 { prompts[found[0]] = (found[2], found[1]) }
-            } else if line.contains("Received permission response for") {
-                if let id = TranscriptReader.matches(#"response for ([0-9a-f-]+)"#, in: line).first { prompts[id] = nil }
-            } else if line.contains("LocalSessions.interrupt:") || line.contains("Starting local session") {
-                if let session = TranscriptReader.matches(#"(local_[0-9a-f-]+)"#, in: line).first {
-                    prompts = prompts.filter { $0.value.session != session }
-                }
-            }
-        }
+        prompts = openPrompts(prompts, after: text)
     }
 
     private func currentAppStatus(_ file: SessionFile, replyId: String?) -> AppStatus? {

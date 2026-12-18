@@ -652,8 +652,35 @@ enum SortingTests {
                 print("FAIL  \(r.name): \(got.debugDescription), should be \(r.expected.debugDescription)")
             }
         }
+        // "Allow / Deny" prompts read from the desktop app's log: one the
+        // app cancels is no longer open.
+        let promptLogs: [(name: String, log: String, expected: [String])] = [
+            ("A prompt the app cancelled is closed",
+             """
+             2026-01-02 10:00:00 [info] Emitted tool permission request aaaa-1111 for computer:request_access in session local_0000-aaaa
+             2026-01-02 10:03:00 [info] Permission request aaaa-1111 for computer:request_access aborted
+             """, []),
+            ("A prompt nobody answered stays open",
+             """
+             2026-01-02 10:00:00 [info] Emitted tool permission request bbbb-2222 for Bash in session local_0000-bbbb
+             """, ["bbbb-2222"]),
+            ("A prompt you answered is closed",
+             """
+             2026-01-02 10:00:00 [info] Emitted tool permission request cccc-3333 for Bash in session local_0000-cccc
+             2026-01-02 10:01:00 [info] Received permission response for cccc-3333: deny (tool: Bash)
+             """, []),
+        ]
+        for p in promptLogs {
+            let got = openPrompts([:], after: p.log).keys.sorted()
+            if got == p.expected {
+                print("ok    \(p.name)")
+            } else {
+                failed += 1
+                print("FAIL  \(p.name): \(got), should be \(p.expected)")
+            }
+        }
         let total = cases.count + rows.count + fresh.count + merges.count + snoozes.count + waits.count + choices.count
-            + replies.count
+            + replies.count + promptLogs.count
         print("\(total - failed) of \(total) passed")
         try? FileManager.default.removeItem(atPath: scratch)
         exit(failed == 0 ? 0 : 1)
