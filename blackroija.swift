@@ -2010,6 +2010,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
+        // A click on a row leaves the keyboard where it was, so the session it
+        // opens in Claude can be typed into without clicking Claude again.
+        panel.becomesKeyOnlyIfNeeded = true
         // Stays on the desktop (Space) it was opened on; drag it to another
         // desktop in Mission Control to move it.
         panel.collectionBehavior = [.managed]
