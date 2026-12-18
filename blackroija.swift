@@ -506,8 +506,9 @@ func classify(_ transcript: TranscriptState, askAppStatus: () -> AppStatus?, nee
         case nil:
             switch grade {
             case .graded(let g): return g.effort != .waiting && g.effort != .nothing
-            case .failed: return true
-            case .grading, .none: return false
+            // Haiku couldn't read it (signed out, offline): nothing says it
+            // asks you, and it speaks again when its helper is done.
+            case .grading, .failed, .none: return false
             }
         }
     }

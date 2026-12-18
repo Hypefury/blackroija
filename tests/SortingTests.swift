@@ -22,6 +22,8 @@ struct Case {
     var needsAction: String? = nil
     // Haiku's answer for the last reply; nil while it's still being read.
     var effort: Effort? = nil
+    // Haiku couldn't be asked (signed out, offline).
+    var gradeFailed = false
     // An "Allow / Deny" prompt nobody answered, for this tool.
     var prompt: String? = nil
     // PR number -> "open", "merged", "failing" or "conflicts".
@@ -183,6 +185,7 @@ func section(_ c: Case, index: Int) -> String {
         needsAction: c.needsAction,
         askGrade: {
             guard let reply = transcript.reply else { return .none }
+            if c.gradeFailed { return .failed("Failed to authenticate") }
             return c.effort.map { .graded(Grade(replyId: reply.id, need: "", effort: $0)) } ?? .grading
         },
         prompt: c.prompt,
@@ -256,6 +259,9 @@ let cases: [Case] = [
     Case(name: "Helper agent working but the reply asks you something (a2b2f54)",
          agentRunning: true, effort: .reply,
          expected: "Needs you"),
+    Case(name: "Helper agent working and Haiku couldn't read the reply",
+         agentRunning: true, gradeFailed: true,
+         expected: "Working"),
     Case(name: "Helper agent working but the app says it's blocked on you",
          agentRunning: true, appStatus: .blocked("Pick a name"),
          expected: "Needs you"),
