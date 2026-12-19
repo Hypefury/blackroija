@@ -683,6 +683,11 @@ enum SortingTests {
              2026-01-02 10:00:00 [info] Emitted tool permission request cccc-3333 for Bash in session local_0000-cccc
              2026-01-02 10:01:00 [info] Received permission response for cccc-3333: deny (tool: Bash)
              """, []),
+            ("A prompt the app denied on a scheduled run is closed",
+             """
+             2026-01-02 10:00:00 [info] Emitted tool permission request dddd-4444 for Bash in session local_0000-dddd
+             2026-01-02 10:49:00 [warn] [CCD] Session local_0000-dddd: denied 1 permission prompt(s) unanswered for 2925s on a scheduled-task run (process untouched)
+             """, []),
         ]
         for p in promptLogs {
             let got = openPrompts([:], after: p.log).keys.sorted()

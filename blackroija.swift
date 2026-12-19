@@ -543,8 +543,8 @@ func classify(_ transcript: TranscriptState, askAppStatus: () -> AppStatus?, nee
 
 /// The "Allow / Deny" prompts still open (by request id) after the app's
 /// log lines in `text`. A prompt closes when you answer it, when the app
-/// cancels it (it logs the request as "aborted"), or when its session is
-/// stopped or started again.
+/// cancels it (it logs the request as "aborted"), when a scheduled run
+/// denies it unanswered, or when its session is stopped or started again.
 func openPrompts(_ prompts: [String: (session: String, tool: String)], after text: String)
     -> [String: (session: String, tool: String)] {
     var prompts = prompts
@@ -556,7 +556,10 @@ func openPrompts(_ prompts: [String: (session: String, tool: String)], after tex
             if let id = TranscriptReader.matches(#"response for ([0-9a-f-]+)"#, in: line).first { prompts[id] = nil }
         } else if line.contains("Permission request "), line.hasSuffix(" aborted") {
             if let id = TranscriptReader.matches(#"Permission request ([0-9a-f-]+) "#, in: line).first { prompts[id] = nil }
-        } else if line.contains("LocalSessions.interrupt:") || line.contains("Starting local session") {
+        } else if line.contains("LocalSessions.interrupt:") || line.contains("Starting local session")
+                    || line.contains("permission prompt(s) unanswered") {
+            // A scheduled run denies the prompts nobody answered, and logs
+            // it without their request ids.
             if let session = TranscriptReader.matches(#"(local_[0-9a-f-]+)"#, in: line).first {
                 prompts = prompts.filter { $0.value.session != session }
             }
