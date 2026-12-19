@@ -621,11 +621,11 @@ enum SortingTests {
         func at3pm(_ text: String) -> Date { ISO8601DateFormatter().date(from: text + "T15:00:00Z")! }
         let choices: [(name: String, now: Date, expected: [String])] = [
             ("On a Wednesday, Monday morning is five days on", at3pm("2026-12-16"),
-             ["2026-12-17 09:00", "2026-12-21 09:00"]),
+             ["2026-12-17 08:00", "2026-12-21 08:00"]),
             ("On a Monday, Monday morning is next week's", at3pm("2026-12-14"),
-             ["2026-12-15 09:00", "2026-12-21 09:00"]),
+             ["2026-12-15 08:00", "2026-12-21 08:00"]),
             ("On a Sunday, tomorrow morning is Monday morning: offered once", at3pm("2026-12-20"),
-             ["2026-12-21 09:00"]),
+             ["2026-12-21 08:00"]),
         ]
         let printed = DateFormatter()
         printed.dateFormat = "yyyy-MM-dd HH:mm"

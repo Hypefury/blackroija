@@ -50,6 +50,9 @@ let staleAfterWorkedDays = 7
 // A turn whose log hasn't moved for this long, without a finished reply,
 // was stopped or crashed rather than still working.
 let stalledAfter: TimeInterval = 15 * 60
+// "Morning" in a snooze time: tomorrow morning, Monday morning, or a day
+// typed without a time.
+let morningHour = 8
 let gradeTimeout: TimeInterval = 90
 let retryFailedAfter: TimeInterval = 120
 // The asks sit at the end of a reply; the start adds little.
@@ -164,7 +167,7 @@ func movedToWaiting(_ session: Session, mark: Date?) -> Bool {
 func snoozeChoices(now: Date, calendar: Calendar = .current) -> [(label: String, until: Date)] {
     func morning(inDays days: Int) -> Date {
         let day = calendar.date(byAdding: .day, value: days, to: now) ?? now
-        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+        return calendar.date(bySettingHour: morningHour, minute: 0, second: 0, of: day) ?? day
     }
     var list: [(label: String, until: Date)] = [
         ("For 1 hour", now.addingTimeInterval(3600)),
@@ -178,7 +181,7 @@ func snoozeChoices(now: Date, calendar: Calendar = .current) -> [(label: String,
     return list
 }
 
-/// "9:00" today, "tomorrow 9:00", "Wed 9:00" this week, else "12 Jan 9:00".
+/// "8:00" today, "tomorrow 8:00", "Wed 8:00" this week, else "12 Jan 8:00".
 func snoozeTime(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
     let time = DateFormatter()
     time.timeStyle = .short
