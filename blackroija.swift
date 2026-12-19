@@ -717,6 +717,9 @@ final class Store: ObservableObject {
     // first fetch.
     @Published var openPRs: [OpenPR]?
     @Published var prError: String?
+    // Why the last call to Haiku failed, until one works again. Without
+    // Haiku, sessions the app hasn't described can't be sorted.
+    @Published var gradeError: String?
     private let prQueue = DispatchQueue(label: "blackroija.prs")
     private var prTimer: Timer?
     // The repos the last PR fetch covered; a new one triggers a fetch.
@@ -1054,8 +1057,14 @@ final class Store: ObservableObject {
             grades[sessionId] = grade
             failures[sessionId] = nil
             saveGrades()
+            DispatchQueue.main.async { self.gradeError = nil }
         case .failure(let error):
             failures[sessionId] = (reply.id, Date(), error.localizedDescription)
+            let reason = error.localizedDescription
+            let shown = reason.contains("authenticate") || reason.contains("auth login")
+                ? "The claude command is signed out. Run claude auth login."
+                : "Couldn't ask Haiku: \(reason)"
+            DispatchQueue.main.async { self.gradeError = shown }
         }
     }
 
@@ -1879,6 +1888,15 @@ struct ContentView: View {
     // Pinned below the list so it's never scrolled out of sight.
     @ViewBuilder
     private var updateBar: some View {
+        if let gradeError = store.gradeError {
+            Divider()
+            Text(gradeError)
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .lineLimit(2)
+                .textSelection(.enabled)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
         if let version = store.newVersion {
             Divider()
             HStack(spacing: 8) {
