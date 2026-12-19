@@ -26,7 +26,7 @@ Sessions are sorted into sections. Inside each section they're grouped by repo (
 
 - **Stuck** (orange): the session stopped mid-turn (for example after a connection error), or it's idle while one of its PRs has failing checks or conflicts. A short line says which.
 - **Needs you**: the session is idle and waiting on you. A red dot means it's blocked until you answer: a question card, a plan to approve, an "Allow / Deny" prompt, or something the session marked as blocking. A session that says it's done stays here until you archive it.
-- **Working** (green dot): Claude is mid-turn, or a helper agent or background job it started is still running.
+- **Working** (green dot): Claude is mid-turn, or something it started is still running: a helper agent, a background job, or a watch on CI or a review bot. A background command that has printed nothing for 15 minutes, like a server left on for you to try, doesn't count: the session goes under Needs you, or under Waiting if its reply says it waits on that command.
 - **Waiting** (dimmed): idle, but only waiting on CI, another PR, or a session it started that's still working. While a session it started works, it waits here even if it asked you something, since that session will say what it needs when its turn ends. A question card or an "Allow / Deny" prompt still puts it under Needs you.
 - Sessions idle since before your last 7 working days are only counted, at the bottom. A working day is a day you opened a session; scheduled runs nobody opened don't count. Days you were away don't count either.
 - Sessions with the same title in a section, like a check scheduled to run every day, share one row: the newest run, with "×6" for how many there are. Click "×6" to list the older runs under it. When one of the runs is blocked on your answer, the row shows that one instead, with its red dot. A session with a PR keeps its own row.
@@ -39,6 +39,8 @@ Sessions are sorted into sections. Inside each section they're grouped by repo (
 Click a row to open the session, or click a PR number to open it on GitHub.
 
 Right-click a row to snooze it for an hour, three hours, until tomorrow or Monday at 8:00, or until a time you type, like "monday 8am", "sat" or "in 2 hours": the dialog shows the date and time it read before you confirm. A day with no time means 8:00. A snoozed session leaves the list until then, or sooner if it replies again. Snoozing a row of repeated runs snoozes them all; a new run still shows. Snoozed sessions are counted under **Snoozed**, folded: click it to list them with their time, and right-click one to wake it now. Snoozes are kept in `~/Library/Application Support/blackroija/snoozed.json`.
+
+Right-click a session under Needs you or Stuck and choose **Move to Waiting** when it doesn't need you yet. It stays under Waiting until it does something new. **Undo Move to Waiting** in the same menu brings it back.
 
 Right-click a project's name to snooze the whole project the same way. Its sessions and PRs leave the window until then, whatever they do, except a session waiting on your answer or an "Allow / Deny" prompt. The project shows under **Snoozed** as one line with its time: click it to list its sessions, and right-click it to wake it now. When the snooze ends, the sessions it hid come back, even old ones, and stay for your next 7 worked days unless you touch them. Project snoozes are kept in `~/Library/Application Support/blackroija/snoozed-projects.json`.
 
@@ -54,7 +56,7 @@ Right-click the window for Refresh and Quit.
 - Swift: install the Xcode command line tools with `xcode-select --install`.
 - The Claude desktop app, with sessions in the Code tab.
 - The GitHub CLI (`gh`), installed with Homebrew and logged in (`gh auth login`). It's used read-only, once a minute. Without it, the window still works but shows no PRs.
-- The `claude` command, logged in. The window uses it to ask Claude Haiku whether a session's latest reply waits on you or only on something else, like CI or another PR. It asks when the desktop app hasn't saved a status for that reply, or when the session still has a background command running. It sends the last 6,000 characters of the reply through your own login, so it counts toward your Claude usage. It asks once per reply and keeps the answer in `~/Library/Application Support/blackroija/grades.json`. When a new version changes how it asks, recent replies are asked again once.
+- The `claude` command, logged in. The window uses it to ask Claude Haiku whether a session's latest reply waits on you or only on something else, like CI or another PR. It asks when the desktop app hasn't saved a status for that reply, or when the session still has a background command running. It sends the last 6,000 characters of the reply through your own login, so it counts toward your Claude usage. It asks once per reply and keeps the answer in `~/Library/Application Support/blackroija/grades.json`. When a new version changes how it asks, recent replies are asked again once. When it can't ask, a line at the bottom of the window says why, for example that `claude` is signed out and the command to sign in again.
 
 ## Install
 
