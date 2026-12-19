@@ -1062,7 +1062,7 @@ final class Store: ObservableObject {
             failures[sessionId] = (reply.id, Date(), error.localizedDescription)
             let reason = error.localizedDescription
             let shown = reason.contains("authenticate") || reason.contains("auth login")
-                ? "The claude command is signed out. Run claude auth login."
+                ? "`claude` is signed out. Run `claude auth login`."
                 : "Couldn't ask Haiku: \(reason)"
             DispatchQueue.main.async { self.gradeError = shown }
         }
@@ -1890,7 +1890,8 @@ struct ContentView: View {
     private var updateBar: some View {
         if let gradeError = store.gradeError {
             Divider()
-            Text(gradeError)
+            // Markdown, so commands show as code.
+            Text((try? AttributedString(markdown: gradeError)) ?? AttributedString(gradeError))
                 .font(.system(size: 12)).foregroundStyle(.secondary)
                 .lineLimit(2)
                 .textSelection(.enabled)
