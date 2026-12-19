@@ -544,7 +544,10 @@ func classify(_ transcript: TranscriptState, askAppStatus: () -> AppStatus?, nee
 /// The "Allow / Deny" prompts still open (by request id) after the app's
 /// log lines in `text`. A prompt closes when you answer it, when the app
 /// cancels it (it logs the request as "aborted"), when a scheduled run
-/// denies it unanswered, or when its session is stopped or started again.
+/// denies it unanswered, when its session is stopped or started again, or
+/// when its session finishes a turn after it: a turn can't end while a prompt
+/// holds it, so one logged as a turn ended, with no answer ever logged, isn't
+/// open.
 func openPrompts(_ prompts: [String: (session: String, tool: String)], after text: String)
     -> [String: (session: String, tool: String)] {
     var prompts = prompts
@@ -557,9 +560,11 @@ func openPrompts(_ prompts: [String: (session: String, tool: String)], after tex
         } else if line.contains("Permission request "), line.hasSuffix(" aborted") {
             if let id = TranscriptReader.matches(#"Permission request ([0-9a-f-]+) "#, in: line).first { prompts[id] = nil }
         } else if line.contains("LocalSessions.interrupt:") || line.contains("Starting local session")
-                    || line.contains("permission prompt(s) unanswered") {
-            // A scheduled run denies the prompts nobody answered, and logs
-            // it without their request ids.
+                    || line.contains("permission prompt(s) unanswered")
+                    || line.contains("Query completed for session") {
+            // These lines name the session, not the request ids: a
+            // scheduled run denying the prompts nobody answered, or a turn
+            // ending.
             if let session = TranscriptReader.matches(#"(local_[0-9a-f-]+)"#, in: line).first {
                 prompts = prompts.filter { $0.value.session != session }
             }

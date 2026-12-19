@@ -688,6 +688,17 @@ enum SortingTests {
              2026-01-02 10:00:00 [info] Emitted tool permission request dddd-4444 for Bash in session local_0000-dddd
              2026-01-02 10:49:00 [warn] [CCD] Session local_0000-dddd: denied 1 permission prompt(s) unanswered for 2925s on a scheduled-task run (process untouched)
              """, []),
+            ("A prompt logged as the turn ended stays open until another turn ends",
+             """
+             2026-01-02 10:00:00 [info] [Stop hook] Query completed for session local_0000-eeee
+             2026-01-02 10:00:00 [info] Emitted tool permission request eeee-5555 for Bash in session local_0000-eeee
+             """, ["eeee-5555"]),
+            ("A prompt is closed once its session finishes another turn",
+             """
+             2026-01-02 10:00:00 [info] [Stop hook] Query completed for session local_0000-ffff
+             2026-01-02 10:00:00 [info] Emitted tool permission request ffff-6666 for Bash in session local_0000-ffff
+             2026-01-02 14:00:00 [info] [Stop hook] Query completed for session local_0000-ffff
+             """, []),
         ]
         for p in promptLogs {
             let got = openPrompts([:], after: p.log).keys.sorted()
