@@ -192,21 +192,164 @@ func snoozeTime(_ date: Date, now: Date, calendar: Calendar = .current) -> Strin
     return format.string(from: date)
 }
 
-/// Asks for a snooze time of your own; nil if you cancel.
-func askSnoozeTime(now: Date) -> Date? {
-    let picker = NSDatePicker()
-    picker.datePickerStyle = .textFieldAndStepper
-    picker.datePickerElements = [.yearMonthDay, .hourMinute]
-    picker.minDate = now
-    picker.dateValue = snoozeChoices(now: now)[2].until
-    picker.sizeToFit()
+/// The time typed in the snooze dialog, or nil if it can't be read. Takes a
+/// day ("today", "tomorrow", "mon", "saturday"), a time ("8", "8am",
+/// "9:30pm", "14:30", "9h", "morning", "evening"), both, "in 2 hours", or
+/// anything Apple's date reading understands ("dec 28", "28/12").
+/// - A day without a time is at `morningHour`.
+/// - An hour without am/pm, alone, is the next time the clock shows it; on
+///   a given day, 1 to 6 are afternoon hours.
+/// - A weekday is the next one: "monday" on a Monday is next week's.
+/// - Never in the past: a time already gone today is tomorrow's.
+func parseSnoozeTime(_ text: String, now: Date, calendar: Calendar = .current) -> Date? {
+    let words = text.lowercased().replacingOccurrences(of: ",", with: " ")
+        .split(whereSeparator: \.isWhitespace).map(String.init)
+    guard !words.isEmpty else { return nil }
+    // "in 2 hours", "in 30 min", "in 2h", "in 3 days".
+    if words[0] == "in", words.count <= 3 {
+        if let parts = captures(#"^(\d+(?:\.\d+)?)([a-z]+)$"#, words.dropFirst().joined()),
+           let amount = parts[0].flatMap(Double.init), let unit = parts[1] {
+            if ["m", "min", "mins", "minute", "minutes"].contains(unit) { return now.addingTimeInterval(amount * 60) }
+            if ["h", "hr", "hrs", "hour", "hours"].contains(unit) { return now.addingTimeInterval(amount * 3600) }
+            if ["d", "day", "days"].contains(unit), let n = Int(exactly: amount) {
+                return calendar.date(byAdding: .day, value: n, to: now)
+            }
+        }
+        return nil
+    }
+    let today = calendar.startOfDay(for: now)
+    let weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+    var day: Date?
+    var weekday = false
+    var hour: Int?
+    var minute = 0
+    var hasAmPm = false
+    var understood = true
+    for word in words {
+        switch word {
+        case "at", "next", "on": continue
+        case "today": day = today
+        case "tonight": day = day ?? today; hour = 20; hasAmPm = true
+        case "tomorrow", "tmrw", "tmr": day = calendar.date(byAdding: .day, value: 1, to: today)
+        case "morning": hour = morningHour; hasAmPm = true
+        case "noon", "midday": hour = 12; hasAmPm = true
+        case "afternoon": hour = 14; hasAmPm = true
+        case "evening", "night": hour = word == "night" ? 20 : 18; hasAmPm = true
+        case "am", "pm":
+            guard let h = hour, h >= 1, h <= 12, !hasAmPm else { return nil }
+            hour = word == "pm" ? h % 12 + 12 : h % 12
+            hasAmPm = true
+        default:
+            if word.count >= 3, let index = weekdays.firstIndex(where: { $0.hasPrefix(word) }) {
+                let ahead = (index + 1 - calendar.component(.weekday, from: now) + 7) % 7
+                day = calendar.date(byAdding: .day, value: ahead == 0 ? 7 : ahead, to: today)
+                weekday = true
+            } else if let parts = captures(#"^(\d{1,2})(?:[:.h](\d{2})?)?(am|pm|a|p)?$"#, word),
+                      let h = parts[0].flatMap({ Int($0) }) {
+                minute = parts[1].flatMap { Int($0) } ?? 0
+                if let half = parts[2] {
+                    guard h >= 1, h <= 12 else { return nil }
+                    hour = half.hasPrefix("p") ? h % 12 + 12 : h % 12
+                    hasAmPm = true
+                } else {
+                    hour = h
+                    // "14:30" and "0:15" can only mean one time of day.
+                    hasAmPm = h == 0 || h > 12
+                }
+            } else {
+                understood = false
+            }
+        }
+    }
+    if !understood { return detectedSnoozeTime(text, now: now, calendar: calendar) }
+    guard day != nil || hour != nil, (hour ?? 0) < 24, minute < 60 else { return nil }
+    func at(_ day: Date, _ hour: Int) -> Date? {
+        calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day)
+    }
+    guard let h = hour else { return day.flatMap { at($0, morningHour) } }
+    if let day {
+        // "monday 3" is in the afternoon; "monday 8" in the morning.
+        let h = !hasAmPm && h >= 1 && h <= 6 ? h + 12 : h
+        guard let date = at(day, h) else { return nil }
+        if date > now { return date }
+        // "today 8" at noon means tonight's 8.
+        if !hasAmPm, h >= 1, h < 12, let later = at(day, h + 12), later > now { return later }
+        return calendar.date(byAdding: .day, value: weekday ? 7 : 1, to: date)
+    }
+    // A time alone: the next time it comes round, trying the afternoon one
+    // first for an hour without am/pm.
+    var candidates = [at(today, h)]
+    if !hasAmPm && h >= 1 && h < 12 { candidates.append(at(today, h + 12)) }
+    candidates += candidates.map { $0.flatMap { calendar.date(byAdding: .day, value: 1, to: $0) } }
+    return candidates.compactMap { $0 }.filter { $0 > now }.min()
+}
+
+/// The capture groups of `pattern`'s first match in `text`, nil for a group
+/// that took no part; nil if it doesn't match.
+private func captures(_ pattern: String, _ text: String) -> [String?]? {
+    guard let regex = try? NSRegularExpression(pattern: pattern),
+          let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+    return (1..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } }
+}
+
+/// For what `parseSnoozeTime` doesn't read itself ("dec 28", "28/12"):
+/// Apple's date reading, which says noon for a day without a time; that
+/// becomes `morningHour` unless noon was typed.
+private func detectedSnoozeTime(_ text: String, now: Date, calendar: Calendar) -> Date? {
+    guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue) else { return nil }
+    let range = NSRange(text.startIndex..., in: text)
+    let trimmed = text.trimmingCharacters(in: .whitespaces)
+    guard let match = detector.firstMatch(in: text, range: range),
+          match.range.length >= (trimmed as NSString).length - 1, var date = match.date else { return nil }
+    let parts = calendar.dateComponents([.hour, .minute], from: date)
+    if parts.hour == 12, parts.minute == 0, !text.contains("12") {
+        date = calendar.date(bySettingHour: morningHour, minute: 0, second: 0, of: date) ?? date
+    }
+    while date <= now {
+        guard let later = calendar.date(byAdding: .day, value: 1, to: date) else { return nil }
+        date = later
+    }
+    return date
+}
+
+/// "Mon 21 Dec, 8:00": the time a snooze ends, in full.
+func snoozeTimeInFull(_ date: Date) -> String {
+    let format = DateFormatter()
+    format.setLocalizedDateFormatFromTemplate("EEE d MMM jmm")
+    return format.string(from: date)
+}
+
+/// Asks for a snooze time of your own, typed in words ("monday 8am",
+/// "sat", "in 2 hours"), showing the time it reads before you confirm;
+/// nil if you cancel.
+func askSnoozeTime(title: String = "Snooze until") -> Date? {
+    let field = NSTextField(string: "tomorrow")
+    field.placeholderString = "monday 8am, sat, in 2 hours"
+    field.frame = NSRect(x: 0, y: 22, width: 240, height: 24)
+    let preview = NSTextField(labelWithString: "")
+    preview.textColor = .secondaryLabelColor
+    preview.frame = NSRect(x: 0, y: 0, width: 240, height: 18)
+    let box = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 46))
+    box.addSubview(field)
+    box.addSubview(preview)
     let alert = NSAlert()
-    alert.messageText = "Snooze until"
-    alert.accessoryView = picker
+    alert.messageText = title
+    alert.accessoryView = box
     alert.addButton(withTitle: "Snooze")
     alert.addButton(withTitle: "Cancel")
+    var until: Date?
+    func update() {
+        until = parseSnoozeTime(field.stringValue, now: Date())
+        preview.stringValue = until.map(snoozeTimeInFull) ?? "Type a day or a time"
+        alert.buttons[0].isEnabled = until != nil
+    }
+    update()
+    let watch = NotificationCenter.default.addObserver(forName: NSControl.textDidChangeNotification, object: field,
+                                                       queue: .main) { _ in update() }
+    defer { NotificationCenter.default.removeObserver(watch) }
+    alert.window.initialFirstResponder = field
     NSApp.activate(ignoringOtherApps: true)
-    return alert.runModal() == .alertFirstButtonReturn ? picker.dateValue : nil
+    return alert.runModal() == .alertFirstButtonReturn ? until : nil
 }
 
 struct SessionPR: Hashable {
@@ -1542,7 +1685,7 @@ struct Row: View {
                     Divider()
                     // After the menu closes, so the dialog isn't opened from inside it.
                     Button("Until…") {
-                        DispatchQueue.main.async { if let until = askSnoozeTime(now: Date()) { snooze(until) } }
+                        DispatchQueue.main.async { if let until = askSnoozeTime() { snooze(until) } }
                     }
                 }
             }

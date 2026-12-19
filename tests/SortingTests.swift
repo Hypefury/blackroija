@@ -640,6 +640,53 @@ enum SortingTests {
                 print("FAIL  \(c.name): \(got), should be \(c.expected)")
             }
         }
+        // Typed snooze times, read on a Wednesday at 15:00.
+        let wednesday = at3pm("2026-12-16")
+        let typed: [(text: String, expected: String?)] = [
+            ("monday 8am", "2026-12-21 08:00"),
+            ("Monday 9 am", "2026-12-21 09:00"),
+            ("monday", "2026-12-21 08:00"),
+            ("mon 9", "2026-12-21 09:00"),
+            ("monday 3", "2026-12-21 15:00"),
+            ("sat", "2026-12-19 08:00"),
+            ("saturday morning", "2026-12-19 08:00"),
+            ("wednesday", "2026-12-23 08:00"),
+            ("9", "2026-12-16 21:00"),
+            ("9am", "2026-12-17 09:00"),
+            ("4pm", "2026-12-16 16:00"),
+            ("14:30", "2026-12-17 14:30"),
+            ("today 8", "2026-12-16 20:00"),
+            ("tomorrow", "2026-12-17 08:00"),
+            ("tomorrow 14:30", "2026-12-17 14:30"),
+            ("tomorrow 9h30", "2026-12-17 09:30"),
+            ("friday evening", "2026-12-18 18:00"),
+            ("tonight", "2026-12-16 20:00"),
+            ("in 2 hours", "2026-12-16 17:00"),
+            ("in 30 min", "2026-12-16 15:30"),
+            ("in 3 days", "2026-12-19 15:00"),
+            ("", nil),
+            ("whenever", nil),
+            ("monday 25:00", nil),
+            ("13pm", nil),
+        ]
+        for t in typed {
+            let got = parseSnoozeTime(t.text, now: wednesday, calendar: calendar).map { printed.string(from: $0) }
+            if got == t.expected {
+                print("ok    Typed \(t.text.debugDescription) reads as \(t.expected ?? "nothing")")
+            } else {
+                failed += 1
+                print("FAIL  Typed \(t.text.debugDescription) reads as \(got ?? "nothing"), should be \(t.expected ?? "nothing")")
+            }
+        }
+        // A date only Apple's date reading understands, in the Mac's own time
+        // zone: a day without a time is in the morning.
+        var local = Calendar.current
+        local.timeZone = .current
+        let detected = parseSnoozeTime("dec 28", now: wednesday).map { local.dateComponents([.month, .day, .hour], from: $0) }
+        let detectedOk = detected?.month == 12 && detected?.day == 28 && detected?.hour == morningHour
+        print(detectedOk ? "ok    Typed \"dec 28\" reads as 28 Dec in the morning"
+              : "FAIL  Typed \"dec 28\" reads as \(String(describing: detected)), should be 28 Dec at \(morningHour):00")
+        if !detectedOk { failed += 1 }
         // The reply Haiku reads stops at your last message, so a question
         // you already answered isn't read as asked again.
         let replies: [(name: String, build: (FakeLog) -> Void, expected: String)] = [
@@ -710,7 +757,7 @@ enum SortingTests {
             }
         }
         let total = cases.count + rows.count + fresh.count + merges.count + snoozes.count + waits.count + choices.count
-            + replies.count + promptLogs.count
+            + typed.count + 1 + replies.count + promptLogs.count
         print("\(total - failed) of \(total) passed")
         try? FileManager.default.removeItem(atPath: scratch)
         exit(failed == 0 ? 0 : 1)
