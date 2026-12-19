@@ -27,6 +27,7 @@ let sessionsRoot = "\(home)/Library/Application Support/Claude/claude-code-sessi
 let transcriptsRoot = "\(home)/.claude/projects"
 let gradesFile = "\(home)/Library/Application Support/blackroija/grades.json"
 let snoozesFile = "\(home)/Library/Application Support/blackroija/snoozed.json"
+let projectSnoozesFile = "\(home)/Library/Application Support/blackroija/snoozed-projects.json"
 let waitingFile = "\(home)/Library/Application Support/blackroija/waiting.json"
 // The desktop app's log, and the one before it (it starts a new one at 10 MB).
 let appLog = "\(home)/Library/Logs/Claude/main.log"
@@ -153,6 +154,30 @@ struct Snooze: Codable, Equatable {
         // A second's slack: the saved date may not round-trip exactly.
         return !(session.activity == .idle && session.lastActivity.timeIntervalSince(activity) > 1)
     }
+}
+
+/// A project you put aside until `until`: its sessions and PRs leave the
+/// window, whatever they do, except a session waiting on your answer.
+/// `sessions` are the ones the window showed when you snoozed it: when the
+/// snooze ends they come back however old they are, and stay for your next
+/// `staleAfterWorkedDays` worked days, as if they had just replied.
+struct ProjectSnooze: Codable, Equatable {
+    let until: Date
+    let sessions: [String]
+}
+
+/// Kept out of sight by a snooze of its whole project.
+func hiddenByProject(_ session: Session, _ projectSnoozes: [String: ProjectSnooze], now: Date) -> Bool {
+    guard let snooze = projectSnoozes[session.project], now < snooze.until else { return false }
+    return !session.blockedOnYou
+}
+
+/// Fresh (`isFresh`), or one of a snoozed project's sessions, from its
+/// snooze until your last worked days have moved past its end.
+func isFresh(_ session: Session, since: Date, projectSnoozes: [String: ProjectSnooze]) -> Bool {
+    if isFresh(session, since: since) { return true }
+    guard let snooze = projectSnoozes[session.project] else { return false }
+    return snooze.until >= since && snooze.sessions.contains(session.id)
 }
 
 /// You moved this session to Waiting when its last activity was `mark`. It
@@ -886,7 +911,7 @@ final class Store: ObservableObject {
     }
 
     func fetchPRs() {
-        let list = prRepoList(sessions)
+        let list = prRepoList(sessions, projectSnoozes: projectSnoozes)
         prRepos = list
         prQueue.async {
             let result = Result { try Self.loadOpenPRs(list) }
@@ -978,6 +1003,10 @@ final class Store: ObservableObject {
            let saved = try? JSONDecoder().decode([String: Snooze].self, from: data) {
             snoozes = saved
         }
+        if let data = FileManager.default.contents(atPath: projectSnoozesFile),
+           let saved = try? JSONDecoder().decode([String: ProjectSnooze].self, from: data) {
+            projectSnoozes = saved
+        }
         if let data = FileManager.default.contents(atPath: waitingFile),
            let saved = try? JSONDecoder().decode([String: Date].self, from: data) {
             waiting = saved
@@ -1011,6 +1040,26 @@ final class Store: ObservableObject {
         saveSnoozes()
     }
 
+    // Projects you snoozed, by name. Touched only on the main thread.
+    @Published var projectSnoozes: [String: ProjectSnooze] = [:]
+
+    /// Snoozes a project, keeping the sessions the window shows for it now
+    /// to bring them back when it ends.
+    func snoozeProject(_ project: String, until: Date) {
+        let since = freshSince(sessions, now: Date())
+        let shown = sessions.filter { $0.project == project && isFresh($0, since: since, projectSnoozes: projectSnoozes) }
+        projectSnoozes[project] = ProjectSnooze(until: until, sessions: shown.map(\.id))
+        save(projectSnoozes, to: projectSnoozesFile)
+        fetchPRs()
+    }
+
+    func wakeProject(_ project: String) {
+        guard let snooze = projectSnoozes[project] else { return }
+        projectSnoozes[project] = ProjectSnooze(until: min(snooze.until, Date()), sessions: snooze.sessions)
+        save(projectSnoozes, to: projectSnoozesFile)
+        fetchPRs()
+    }
+
     // Forgets snoozes that ended. One whose session isn't listed right now
     // is kept until its time.
     private func pruneSnoozes() {
@@ -1019,6 +1068,11 @@ final class Store: ObservableObject {
             return sessions.first { $0.id == id }.map { snooze.holds($0, now: now) } ?? true
         }
         if kept != snoozes { snoozes = kept; saveSnoozes() }
+        // A project snooze is kept after it ends while it still brings its
+        // sessions back: until your last worked days move past its end.
+        let since = freshSince(sessions, now: now)
+        let projects = projectSnoozes.filter { $0.value.until >= since }
+        if projects != projectSnoozes { projectSnoozes = projects; save(projectSnoozes, to: projectSnoozesFile) }
         // A session moved to Waiting is forgotten once it does something new
         // or leaves the list.
         let waits = waiting.filter { id, mark in
@@ -1056,7 +1110,7 @@ final class Store: ObservableObject {
                     self.sessions = list
                     self.loaded = true
                     self.pruneSnoozes()
-                    if !prRepoList(list).isSubset(of: self.prRepos) { self.fetchPRs() }
+                    if !prRepoList(list, projectSnoozes: self.projectSnoozes).isSubset(of: self.prRepos) { self.fetchPRs() }
                     self.error = nil
                 case .failure(let err):
                     self.error = err.localizedDescription
@@ -1678,16 +1732,7 @@ struct Row: View {
             if let wake {
                 Button("Wake now") { wake() }
             } else if let snooze {
-                Menu("Snooze") {
-                    ForEach(snoozeChoices(now: Date()), id: \.label) { choice in
-                        Button(choice.label) { snooze(choice.until) }
-                    }
-                    Divider()
-                    // After the menu closes, so the dialog isn't opened from inside it.
-                    Button("Until…") {
-                        DispatchQueue.main.async { if let until = askSnoozeTime() { snooze(until) } }
-                    }
-                }
+                SnoozeMenu(title: "Snooze until", snooze: snooze)
             }
             if let moveToWaiting { Button("Move to Waiting") { moveToWaiting() } }
             if let undoWaiting { Button("Undo Move to Waiting") { undoWaiting() } }
@@ -1711,6 +1756,26 @@ struct Row: View {
     }
 }
 
+/// The Snooze submenu of a right-click menu: the ready-made times, or one
+/// you type in a dialog titled `title`.
+struct SnoozeMenu: View {
+    let title: String
+    let snooze: (Date) -> Void
+
+    var body: some View {
+        Menu("Snooze") {
+            ForEach(snoozeChoices(now: Date()), id: \.label) { choice in
+                Button(choice.label) { snooze(choice.until) }
+            }
+            Divider()
+            // After the menu closes, so the dialog isn't opened from inside it.
+            Button("Until…") {
+                DispatchQueue.main.async { if let until = askSnoozeTime(title: title) { snooze(until) } }
+            }
+        }
+    }
+}
+
 /// The PRs a session's row names: all its open ones; with none open, every
 /// PR the session opened itself and its state, else the first one.
 func prsToShow(_ prs: [SessionPR]) -> [SessionPR] {
@@ -1720,12 +1785,15 @@ func prsToShow(_ prs: [SessionPR]) -> [SessionPR] {
     return own.isEmpty ? Array(prs.prefix(1)) : own
 }
 
-/// The repos to list PRs for: every repo a fresh session has an open PR on.
-/// Each repo once, whatever its capitalization.
-func prRepoList(_ sessions: [Session], now: Date = Date()) -> Set<String> {
+/// The repos to list PRs for: every repo a fresh session has an open PR on,
+/// unless a project snooze hides that session. Each repo once, whatever its
+/// capitalization.
+func prRepoList(_ sessions: [Session], projectSnoozes: [String: ProjectSnooze] = [:], now: Date = Date()) -> Set<String> {
     var byKey: [String: String] = [:]
     let since = freshSince(sessions, now: now)
-    for repo in sessions.filter({ isFresh($0, since: since) }).flatMap({ $0.prs.filter(\.isOpen).map(\.repo) }) {
+    let shown = sessions.filter { isFresh($0, since: since, projectSnoozes: projectSnoozes)
+        && !hiddenByProject($0, projectSnoozes, now: now) }
+    for repo in shown.flatMap({ $0.prs.filter(\.isOpen).map(\.repo) }) {
         if byKey[repo.lowercased()] == nil { byKey[repo.lowercased()] = repo }
     }
     return Set(byKey.values)
@@ -1888,9 +1956,10 @@ struct MergeQueue {
     // The PRs shown: the open ones that a recent session works on.
     var shown: [OpenPR] = []
 
-    init(_ open: [OpenPR], sessions: [Session], now: Date = Date()) {
+    init(_ open: [OpenPR], sessions: [Session], projectSnoozes: [String: ProjectSnooze] = [:], now: Date = Date()) {
         let since = freshSince(sessions, now: now)
-        let tracked = Set(sessions.filter { isFresh($0, since: since) }
+        let tracked = Set(sessions.filter { isFresh($0, since: since, projectSnoozes: projectSnoozes)
+                && !hiddenByProject($0, projectSnoozes, now: now) }
             .flatMap { $0.prs.map { "\($0.repo.lowercased())#\($0.number)" } })
         shown = open.filter { !$0.keys.isDisjoint(with: tracked) }.sorted { $0.number > $1.number }
         ready = shown.filter(\.isReady)
@@ -1926,16 +1995,31 @@ func isFresh(_ session: Session, since: Date) -> Bool {
     session.activity == .working || session.lastActivity >= since
 }
 
+/// A snoozed project as the window lists it: until when, and the sessions
+/// it hides.
+typealias SnoozedProject = (project: String, until: Date, sessions: [Session])
+
 /// Splits sessions the way the window shows them.
-/// Snoozed sessions leave every section until their snooze ends. Sessions
-/// you moved to Waiting (`waiting`) stay there until they do something new.
+/// Snoozed sessions leave every section until their snooze ends, and so do
+/// the sessions of a snoozed project (`snoozedProjects`), except one waiting
+/// on your answer. Sessions you moved to Waiting (`waiting`) stay there
+/// until they do something new.
 func arrange(_ sessions: [Session], now: Date, problems: [String: String] = [:], snoozes: [String: Snooze] = [:],
-             waiting: [String: Date] = [:]) -> (stuck: [(session: Session, reason: String)], answer: [Session], needsYou: [Session], working: [Session], quiet: [Session], snoozed: [Session], stale: Int) {
+             projectSnoozes: [String: ProjectSnooze] = [:], waiting: [String: Date] = [:])
+    -> (stuck: [(session: Session, reason: String)], answer: [Session], needsYou: [Session], working: [Session], quiet: [Session], snoozed: [Session], snoozedProjects: [SnoozedProject], stale: Int) {
     let since = freshSince(sessions, now: now)
-    let fresh = sessions.filter { isFresh($0, since: since) }
+    let fresh = sessions.filter { isFresh($0, since: since, projectSnoozes: projectSnoozes) }
+    let inSnoozedProject = fresh.filter { hiddenByProject($0, projectSnoozes, now: now) }
+    var snoozedProjects: [SnoozedProject] = []
+    for (name, snooze) in projectSnoozes where now < snooze.until {
+        let list = inSnoozedProject.filter { $0.project == name }.sorted { $0.lastActivity > $1.lastActivity }
+        snoozedProjects.append((project: name, until: snooze.until, sessions: list))
+    }
+    snoozedProjects.sort { $0.until != $1.until ? $0.until < $1.until : $0.project < $1.project }
     let isSnoozed = { (s: Session) in snoozes[s.id]?.holds(s, now: now) ?? false }
-    let snoozed = fresh.filter(isSnoozed).sorted { snoozes[$0.id]!.until < snoozes[$1.id]!.until }
-    let all = fresh.filter { !isSnoozed($0) }
+    let listed = fresh.filter { !hiddenByProject($0, projectSnoozes, now: now) }
+    let snoozed = listed.filter(isSnoozed).sorted { snoozes[$0.id]!.until < snoozes[$1.id]!.until }
+    let all = listed.filter { !isSnoozed($0) }
     let moved = { (s: Session) in movedToWaiting(s, mark: waiting[s.id]) }
     // Stuck sessions get their own section on top; the rest split as before.
     // Every list is newest first: the session that replied most recently
@@ -1949,7 +2033,7 @@ func arrange(_ sessions: [Session], now: Date, problems: [String: String] = [:],
     let needsYou = recent.filter { $0.needsYou && !$0.blockedOnYou && !moved($0) }.sorted { $0.lastActivity > $1.lastActivity }
     let working = recent.filter { $0.activity == .working }.sorted { $0.lastActivity > $1.lastActivity }
     let quiet = recent.filter { $0.activity == .idle && (!$0.needsYou || moved($0)) }.sorted { $0.lastActivity > $1.lastActivity }
-    return (stuck, answer, needsYou, working, quiet, snoozed, sessions.count - fresh.count)
+    return (stuck, answer, needsYou, working, quiet, snoozed, snoozedProjects, sessions.count - fresh.count)
 }
 
 struct ContentView: View {
@@ -1958,6 +2042,8 @@ struct ContentView: View {
     // Merged rows whose older runs are unfolded, by `MergedRow.key`.
     @State private var unfolded: Set<String> = []
     @State private var showSnoozed = false
+    // Snoozed projects whose sessions are listed, by name.
+    @State private var unfoldedProjects: Set<String> = []
     // Space above each section heading. The list has no top padding, so the
     // first heading still sits 22 from the top.
     private let sectionGap: CGFloat = 22
@@ -1966,7 +2052,7 @@ struct ContentView: View {
         let now = store.now
         let problems = prProblems(store.openPRs)
         let groups = arrange(store.sessions, now: now, problems: problems, snoozes: store.snoozes,
-                             waiting: store.waiting)
+                             projectSnoozes: store.projectSnoozes, waiting: store.waiting)
 
         VStack(spacing: 0) {
         ScrollView {
@@ -1979,8 +2065,7 @@ struct ContentView: View {
                     Text("Stuck (\(groups.stuck.count))").font(.system(size: 12, weight: .bold)).foregroundStyle(.orange)
                         .padding(.top, sectionGap)
                     ForEach(byApp(groups.stuck.map(\.session)), id: \.app) { group in
-                        Text(group.app).font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
-                            .padding(.leading, 4).padding(.top, 2)
+                        projectHeading(group.app)
                         ForEach(group.sessions) { s in
                             Row(session: s, now: now, dimmed: false,
                                 problems: problems, stuck: groups.stuck.first { $0.session.id == s.id }?.reason,
@@ -1995,17 +2080,38 @@ struct ContentView: View {
                         now: now, problems: problems, canMoveToWaiting: true)
                 section("Working", groups.working, now: now, problems: problems)
                 section("Waiting", groups.quiet, now: now, dimmed: true, problems: problems)
-                if groups.stuck.isEmpty && groups.answer.isEmpty && groups.needsYou.isEmpty && groups.working.isEmpty && groups.quiet.isEmpty && groups.snoozed.isEmpty && store.error == nil && store.loaded {
+                if groups.stuck.isEmpty && groups.answer.isEmpty && groups.needsYou.isEmpty && groups.working.isEmpty && groups.quiet.isEmpty && groups.snoozed.isEmpty && groups.snoozedProjects.isEmpty && store.error == nil && store.loaded {
                     Text("No recent sessions.").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-                if !groups.snoozed.isEmpty {
+                if !groups.snoozed.isEmpty || !groups.snoozedProjects.isEmpty {
                     // A section heading, folded until you click it, like "PRs".
-                    Text("\(showSnoozed ? "▾" : "▸") Snoozed (\(groups.snoozed.count))")
+                    Text("\(showSnoozed ? "▾" : "▸") Snoozed (\(groups.snoozedProjects.count + groups.snoozed.count))")
                         .font(.system(size: 12, weight: .bold)).foregroundStyle(.secondary)
                         .contentShape(Rectangle())
                         .onTapGesture { showSnoozed.toggle() }
                         .padding(.top, sectionGap)
                     if showSnoozed {
+                        // A snoozed project is one line, like a project's name;
+                        // click it to list its sessions.
+                        ForEach(groups.snoozedProjects, id: \.project) { p in
+                            Text("\(unfoldedProjects.contains(p.project) ? "▾" : "▸") \(p.project) · until \(snoozeTime(p.until, now: now))")
+                                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if unfoldedProjects.contains(p.project) { unfoldedProjects.remove(p.project) }
+                                    else { unfoldedProjects.insert(p.project) }
+                                }
+                                .contextMenu { Button("Wake now") { store.wakeProject(p.project) } }
+                                .padding(.leading, 4).padding(.top, 2)
+                            if unfoldedProjects.contains(p.project) {
+                                ForEach(p.sessions) { s in
+                                    Row(session: s, now: now, dimmed: true, problems: problems)
+                                }
+                                .padding(.leading, 12)
+                            }
+                        }
+                        .padding(.leading, 12)
                         ForEach(groups.snoozed) { s in
                             Row(session: s, now: now, dimmed: true, problems: problems,
                                 snoozedUntil: store.snoozes[s.id]?.until, wake: { store.wake([s.id]) })
@@ -2018,7 +2124,7 @@ struct ContentView: View {
                         .font(.system(size: 12)).foregroundStyle(.tertiary)
                 }
                 if let open = store.openPRs {
-                    mergeStrip(MergeQueue(open, sessions: store.sessions, now: now))
+                    mergeStrip(MergeQueue(open, sessions: store.sessions, projectSnoozes: store.projectSnoozes, now: now))
                         .padding(.top, sectionGap)
                 }
                 if let prError = store.prError {
@@ -2130,6 +2236,18 @@ struct ContentView: View {
         .help("Open PR \(pr.number) on GitHub")
     }
 
+    /// A project's name above its sessions. Right-click it to snooze the
+    /// whole project.
+    private func projectHeading(_ project: String) -> some View {
+        Text(project).font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .contextMenu {
+                SnoozeMenu(title: "Snooze \(project) until") { store.snoozeProject(project, until: $0) }
+            }
+            .padding(.leading, 4).padding(.top, 2)
+    }
+
     @ViewBuilder
     private func section(_ name: String, _ list: [Session], now: Date, dimmed: Bool = false, urgent: Bool = false,
                          problems: [String: String] = [:], canMoveToWaiting: Bool = false) -> some View {
@@ -2139,8 +2257,7 @@ struct ContentView: View {
                 .foregroundStyle(urgent ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
                 .padding(.top, sectionGap)
             ForEach(groups, id: \.app) { group in
-                Text(group.app).font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
-                    .padding(.leading, 4).padding(.top, 2)
+                projectHeading(group.app)
                 ForEach(group.rows, id: \.key) { row in
                     Row(session: row.session, now: now, dimmed: dimmed, problems: problems, repeats: row.count,
                         toggleRepeats: {

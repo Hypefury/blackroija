@@ -40,6 +40,8 @@ Click a row to open the session, or click a PR number to open it on GitHub.
 
 Right-click a row to snooze it for an hour, three hours, until tomorrow or Monday at 8:00, or until a time you type, like "monday 8am", "sat" or "in 2 hours": the dialog shows the date and time it read before you confirm. A day with no time means 8:00. A snoozed session leaves the list until then, or sooner if it replies again. Snoozing a row of repeated runs snoozes them all; a new run still shows. Snoozed sessions are counted under **Snoozed**, folded: click it to list them with their time, and right-click one to wake it now. Snoozes are kept in `~/Library/Application Support/blackroija/snoozed.json`.
 
+Right-click a project's name to snooze the whole project the same way. Its sessions and PRs leave the window until then, whatever they do, except a session waiting on your answer or an "Allow / Deny" prompt. The project shows under **Snoozed** as one line with its time: click it to list its sessions, and right-click it to wake it now. When the snooze ends, the sessions it hid come back, even old ones, and stay for your next 7 worked days unless you touch them. Project snoozes are kept in `~/Library/Application Support/blackroija/snoozed-projects.json`.
+
 At the bottom, **PRs** lists the open PRs that your sessions work on, under the same rule as the session list. Click "PRs" to fold the list.
 
 <img src="docs/prs.png" alt="The PR list, grouped by repo, with a colored dot and a note for each PR" width="486">

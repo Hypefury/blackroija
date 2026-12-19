@@ -585,6 +585,72 @@ enum SortingTests {
                 print("FAIL  \(z.name): \(got), should be \(z.expected)")
             }
         }
+        // A snoozed project: its sessions and PRs leave the window until its
+        // time, whatever they do, except one waiting on your answer. When it
+        // ends, the sessions it hid come back however old they are.
+        func inProject(_ id: String, project: String = "side-app", daysAgo: Double = 0, activity: Activity = .idle,
+                       question: String? = nil, prs: [SessionPR] = []) -> Session {
+            var s = Session(id: id, title: "Made-up \(id)", project: project, activity: activity,
+                            lastActivity: now.addingTimeInterval(-daysAgo * day), prs: prs,
+                            grade: .none, appStatus: .finished)
+            s.question = question
+            return s
+        }
+        func projectSnoozed(until: TimeInterval, sessions: [String] = ["p"]) -> [String: ProjectSnooze] {
+            ["side-app": ProjectSnooze(until: now.addingTimeInterval(until), sessions: sessions)]
+        }
+        let projects: [(name: String, session: Session, snoozes: [String: ProjectSnooze], expected: String)] = [
+            ("A session of a snoozed project is hidden under that project",
+             inProject("p"), projectSnoozed(until: hour), "snoozed"),
+            ("A session of a snoozed project that replies again stays hidden",
+             inProject("p", daysAgo: -0.01), projectSnoozed(until: hour), "snoozed"),
+            ("A session of a snoozed project that works stays hidden",
+             inProject("p", activity: .working), projectSnoozed(until: hour), "snoozed"),
+            ("A new session of a snoozed project is hidden too",
+             inProject("new"), projectSnoozed(until: hour), "snoozed"),
+            ("A session of a snoozed project waiting on your answer still shows",
+             inProject("p", question: "Made-up question?"), projectSnoozed(until: hour), "shown"),
+            ("Another project's session still shows",
+             inProject("p", project: "main-app"), projectSnoozed(until: hour), "shown"),
+            ("An old session a project snooze hid comes back when it ends",
+             inProject("p", daysAgo: 30), projectSnoozed(until: -hour), "shown"),
+            ("An old session the project snooze didn't hide stays out of sight",
+             inProject("other", daysAgo: 30), projectSnoozed(until: -hour), "hidden"),
+            ("A session back from a project snooze leaves once you worked 7 days since",
+             inProject("p", daysAgo: 30), projectSnoozed(until: -8 * day), "hidden"),
+        ]
+        for p in projects {
+            let g = arrange([p.session], now: now, projectSnoozes: p.snoozes)
+            let shown = (g.needsYou + g.answer + g.quiet + g.working + g.stuck.map(\.session)).contains { $0.id == p.session.id }
+            let underProject = g.snoozedProjects.contains { $0.sessions.contains { $0.id == p.session.id } }
+            let got = underProject ? (shown ? "both" : "snoozed") : (shown ? "shown" : "hidden")
+            if got == p.expected {
+                print("ok    \(p.name)")
+            } else {
+                failed += 1
+                print("FAIL  \(p.name): \(got), should be \(p.expected)")
+            }
+        }
+        // ... and its PRs leave the PR list.
+        let sidePR = SessionPR(number: 401, repo: repo, state: "OPEN")
+        let openPR = OpenPR(number: 401, title: "Made-up PR", isDraft: false, mergeable: "MERGEABLE",
+                            mergeStateStatus: "CLEAN", statusCheckRollup: [], baseRefName: "main", author: nil,
+                            webURL: "", repo: repo, keys: [sidePR.key])
+        let prCases: [(name: String, snoozes: [String: ProjectSnooze], shown: Bool)] = [
+            ("A snoozed project's PR leaves the PR list", projectSnoozed(until: hour), false),
+            ("A project's PR is back once its snooze ends", projectSnoozed(until: -hour), true),
+        ]
+        for c in prCases {
+            let queue = MergeQueue([openPR], sessions: [inProject("p", prs: [sidePR])], projectSnoozes: c.snoozes, now: now)
+            let repos = prRepoList([inProject("p", prs: [sidePR])], projectSnoozes: c.snoozes, now: now)
+            let got = !queue.shown.isEmpty
+            if got == c.shown && repos.isEmpty == !c.shown {
+                print("ok    \(c.name)")
+            } else {
+                failed += 1
+                print("FAIL  \(c.name): \(got ? "listed" : "not listed"), should be \(c.shown ? "listed" : "not listed")")
+            }
+        }
         // A session you moved to Waiting stays there until it does something new.
         func moved(_ name: String, activity: Activity = .idle, activeSince: TimeInterval = 0, question: String? = nil,
                    expected: String) -> (name: String, session: Session, expected: String) {
@@ -757,7 +823,7 @@ enum SortingTests {
             }
         }
         let total = cases.count + rows.count + fresh.count + merges.count + snoozes.count + waits.count + choices.count
-            + typed.count + 1 + replies.count + promptLogs.count
+            + typed.count + 1 + projects.count + prCases.count + replies.count + promptLogs.count
         print("\(total - failed) of \(total) passed")
         try? FileManager.default.removeItem(atPath: scratch)
         exit(failed == 0 ? 0 : 1)
